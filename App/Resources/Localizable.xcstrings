@@ -1037,6 +1037,22 @@
         }
       }
     },
+    "Import from SMS" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import from SMS"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "短信导入 Tote"
+          }
+        }
+      }
+    },
     "Import from Screenshot" : {
       "localizations" : {
         "en" : {
@@ -2121,18 +2137,18 @@
         }
       }
     },
-    "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts using “Add Parcels from Text”." : {
+    "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts (Message contains “取”, Run Immediately) that runs “Import from SMS” with Shortcut Input." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts using “Add Parcels from Text”."
+            "value" : "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts (Message contains “取”, Run Immediately) that runs “Import from SMS” with Shortcut Input."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "点击即可在「快捷指令」中一键添加。如需自动导入短信，请在「快捷指令 → 自动化」中新建信息自动化并添加「从文本添加包裹」。"
+            "value" : "点击即可在「快捷指令」中一键添加。如需自动导入短信，请先添加「短信导入 Tote」，再在「快捷指令 → 自动化」新建信息自动化（包含「取」、立即运行）并运行该指令（输入选「快捷指令输入」）。"
           }
         }
       }
@@ -2229,6 +2245,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已更新 1 个包裹。"
+          }
+        }
+      }
+    },
+    "Use with a Message automation to save pickup SMS silently" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use with a Message automation to save pickup SMS silently"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搭配「信息」自动化，收到取件短信静默入库并提醒"
           }
         }
       }

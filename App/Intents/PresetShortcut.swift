@@ -4,6 +4,7 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
     case captureScreen
     case importScreenshot
     case importClipboard
+    case importSMS
 
     var iCloudURL: URL {
         switch self {
@@ -13,6 +14,8 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
             URL(string: "https://www.icloud.com/shortcuts/af9f8059beed4b49926713482308dde2")!
         case .importClipboard:
             URL(string: "https://www.icloud.com/shortcuts/8ffade53384c42c48aa39aa377c6a013")!
+        case .importSMS:
+            URL(string: "https://www.icloud.com/shortcuts/e2eb728b5f0a4511a700e6174b47dd53")!
         }
     }
 
@@ -24,6 +27,8 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
             String(localized: "Import from Screenshot")
         case .importClipboard:
             String(localized: "Import from Clipboard")
+        case .importSMS:
+            String(localized: "Import from SMS")
         }
     }
 
@@ -35,6 +40,8 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
             String(localized: "Add from Share Sheet or pick a photo")
         case .importClipboard:
             String(localized: "Parse copied pickup codes in one tap")
+        case .importSMS:
+            String(localized: "Use with a Message automation to save pickup SMS silently")
         }
     }
 
@@ -46,6 +53,8 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
             "photo.on.rectangle"
         case .importClipboard:
             "doc.on.clipboard"
+        case .importSMS:
+            "message.badge.filled.fill"
         }
     }
 }

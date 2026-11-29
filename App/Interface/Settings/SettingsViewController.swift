@@ -197,7 +197,7 @@ private extension SettingsViewController {
             config.textProperties.font = .preferredFont(forTextStyle: .footnote)
             config.textProperties.color = .secondaryLabel
             config.text = String(
-                localized: "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts using “Add Parcels from Text”."
+                localized: "Tap to add in Apple Shortcuts. For automatic SMS capture, create a Message automation in Shortcuts (Message contains “取”, Run Immediately) that runs “Import from SMS” with Shortcut Input."
             )
             footerCell.contentConfiguration = config
         }

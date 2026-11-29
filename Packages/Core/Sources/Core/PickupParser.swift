@@ -766,7 +766,7 @@ private extension PickupParser {
         }
 
         let blockedSubstrings = [
-            "取件码", "取货码", "提货码", "自提码", "开柜码", "核销码", "运单号", "单号",
+            "取件码", "取货码", "提货码", "自提码", "暂存码", "开柜码", "核销码", "运单号", "单号",
             "pickup code", "tracking", "http://", "https://", "时间",
             "¥", "￥", "$", "****", "到手", "实付", "合计", "包邮",
             "退货", "退款", "发票", "客服", "好评", "满减", "优惠券", "电话", "联系",
@@ -877,7 +877,7 @@ private enum ChannelRules {
     static let explicitPickupPoints: [(regex: NSRegularExpression, channel: PickupChannel)] = [
         (
             makeRegex(
-                #"多多买菜|多多驿站|多多自提|菜鸟驿站|兔喜|妈妈驿站|近邻宝驿站|校园驿站|(?<!京东)(?<!顺丰)(?<!京东快递)(?<!京东物流)(?<!顺丰快递)(?<!顺丰速运)驿站|\bduoduo\s+station\b|\bcainiao\s+station\b"#,
+                #"多多买菜|多多驿站|多多自提|菜鸟驿站|兔喜|妈妈驿站|近邻宝驿站|校园驿站|驿收发|(?<!京东)(?<!顺丰)(?<!京东快递)(?<!京东物流)(?<!顺丰快递)(?<!顺丰速运)驿站|\bduoduo\s+station\b|\bcainiao\s+station\b"#,
                 options: .caseInsensitive
             ),
             .station
@@ -960,7 +960,7 @@ private enum Patterns {
     static let numericTracking = makeRegex(#"(?<![A-Za-z0-9-])\d{12,16}(?![A-Za-z0-9-])"#)
 
     static let labeledCodePrefix = makeRegex(
-        #"(?:凭取件码|取件码|取货码|自提码|凭码|提货码|开柜码|开箱码|核销码|领取码|\b(?:pickup|pick-up|collection|locker)\s*code\b|\bcode\b)"#,
+        #"(?:凭取件码|取件码|取货码|自提码|暂存码|凭码|提货码|开柜码|开箱码|核销码|领取码|\b(?:pickup|pick-up|collection|locker)\s*code\b|\bcode\b)"#,
         options: .caseInsensitive
     )
 
@@ -968,7 +968,7 @@ private enum Patterns {
     static let listCodeSeparator = makeRegex(#"[\]】\)）”"'」]*\s*(?:[、,，/&]|和|及|与)\s*[【\[\(（“"'「]*"#)
     static let labeledCodeToken = makeRegex(#"[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}(?![A-Za-z0-9-])"#)
 
-    static let pingActionCode = makeRegex(#"凭\s*([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})\s*(?:取件|取货|开柜|开箱|领取|提货)"#)
+    static let pingActionCode = makeRegex(#"凭[\s【\[\(（“"'「]*([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})[\s】\]\)）”"'」]*(?:取件|取货|来取|自取|开柜|开箱|领取|提货)"#)
 
     static let hyphenatedCode = makeRegex(#"(?<![A-Za-z0-9-*])[A-Za-z0-9]{1,5}(?:-[A-Za-z0-9]{1,6}){1,3}(?![A-Za-z0-9-*])"#)
     static let twoPartFirst = makeRegex(#"^(?:[A-Za-z]{1,2}\d{0,3}|\d{1,4})$"#)
@@ -983,7 +983,7 @@ private enum Patterns {
     static let jdTwoPartCode = makeRegex(#"^[A-Za-z]\d{1,2}-\d{4}$"#)
     static let sfFourDigitCode = makeRegex(#"^\d{4}$"#)
 
-    private static let standaloneChannelToken = #"(?:多多买菜|多多驿站|多多自提|拼多多|多多|菜鸟驿站|菜鸟裹裹|菜鸟|兔喜|妈妈驿站|近邻宝驿站|校园驿站|驿站|宜小集|丰巢|智能柜|快递柜|自提柜|顺丰速运|顺丰快递|顺丰|京东快递服务站|京东快递站|京东快递|京东物流|京东|\b(?:duoduo(?:\s+station)?|pinduoduo|yixiaoji|iepple|cainiao|sf(?:\s*express)?|jd|(?:smart\s+)?locker|station)\b)"#
+    private static let standaloneChannelToken = #"(?:多多买菜|多多驿站|多多自提|拼多多|多多|菜鸟驿站|菜鸟裹裹|菜鸟|兔喜|妈妈驿站|近邻宝驿站|校园驿站|驿收发|驿站|宜小集|丰巢|智能柜|快递柜|自提柜|顺丰速运|顺丰快递|顺丰|京东快递服务站|京东快递站|京东快递|京东物流|京东|\b(?:duoduo(?:\s+station)?|pinduoduo|yixiaoji|iepple|cainiao|sf(?:\s*express)?|jd|(?:smart\s+)?locker|station)\b)"#
 
     static let leadingOrTrailingChannel = makeRegex(
         "(?:^\(standaloneChannelToken)[\\s:：]*|[\\s:：]*\(standaloneChannelToken)$)",
@@ -993,14 +993,14 @@ private enum Patterns {
     static let trailingStationContact = makeRegex(#"[\s,，;；]*(?:电话|联系|致电|详询|手机)[\s:：]*.*$"#)
     static let leadingStationTag = makeRegex(#"^(?:[（(]\s*(?:代收点|自提点|取件点)\s*[）)]\s*|(?:代收点|自提点|取件点)[\s\-:：]+)"#)
 
-    private static let chineseStationCaptureAndTerminator = #"(?:[（(][^）)\n]{1,10}[）)]\s*)?[【\[]?([^\n，,。；;！!？?（(\[【\]】]+?)[】\]]?(?=\s*(?:上架|领取|取件|取货|取走|尽早取|尽快取|及时取|请及时取|取包裹|取快递|开柜|开箱|自提|凭|取件码|取货码|自提码|提货码|开柜码|核销码|已经等很久|已等|等您|滞留|的包裹|[，,。；;！!？?（(\n]|$))"#
+    private static let chineseStationCaptureAndTerminator = #"(?:[（(][^）)\n]{1,10}[）)]\s*)?[【\[]?([^\n，,。；;！!？?（(\[【\]】]+?)[】\]]?(?=\s*(?:上架|领取|取件|取货|取走|来取|自取|尽早取|尽快取|及时取|请及时取|取包裹|取快递|开柜|开箱|自提|凭|取件码|取货码|自提码|暂存码|提货码|开柜码|核销码|已经等很久|已等|等您|滞留|的包裹|[，,。；;！!？?（(\n]|$))"#
 
     static let stationPatterns: [NSRegularExpression] = [
         // Highest-confidence bracketed station clauses such as
         // "快件已送达【代收点-Demo Station，电话：...】" or "在京东【Demo Campus Service Station】上架完成"
-        makeRegex(#"(?:已到达|已送达|已投放至|已存放至|已存入|已入柜|已放入|已放至|到达|送达|在(?:京东|顺丰|菜鸟|多多)?)\s*【([^】\n]{2,40})】"#),
+        makeRegex(#"(?:已到达|已送达|已投放至|已存放至|已暂存至|已暂存|已存入|已入柜|已放入|已放至|到达|送达|暂存至|暂存|在(?:京东|顺丰|菜鸟|多多)?)\s*【([^】\n]{2,40})】"#),
         // High-confidence Chinese arrival verbs so generic "在3天内..." does not shadow "到<Station>"
-        makeRegex(#"(?:已到达|已送达|已投放至|已存放至|已存入|已入柜|已放入|已放至|已入|已到|到达|送达|投放至|存放至|存入|放至|前往|请到|请至)\s*"# + chineseStationCaptureAndTerminator),
+        makeRegex(#"(?:已到达|已送达|已投放至|已存放至|已暂存至|已暂存|已存入|已入柜|已放入|已放至|已入|已到|到达|送达|投放至|存放至|暂存至|暂存|存入|放至|前往|请到|请至)\s*"# + chineseStationCaptureAndTerminator),
         // Fallback Chinese location prepositions: skip temporal clauses and compound verbs/prices ("到手¥", "收到", "正在", "至少")
         makeRegex(#"(?<!收)(?<!看)(?<!找)(?<!回)(?<!正)(?<!所)(?:到|至|在)(?!\s*(?:\d+\s*(?:天|日|小时|分钟|月)|(?:19|20)\d{2}[-/.年]|今[天日]|明[天日]|手(?:价|\s*[¥￥$])|线|少|此))\s*"# + chineseStationCaptureAndTerminator),
         // English station clauses: "arrived at North Pickup Point", "ready at Demo Locker"

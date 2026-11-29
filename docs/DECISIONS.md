@@ -54,7 +54,7 @@ Tote is a local-only iOS 26 UIKit app that unifies campus parcel pickup codes, t
 - **Bare-Code Format Heuristics**: Explicit channel keywords always win. When no explicit channel is present, physical pickup-point code shapes take precedence over carrier tracking prefixes: 3-part numeric shelf codes (`^\d{1,3}-\d{1,2}-\d{3,5}$`) → `station`; 8-digit numeric codes (`^\d{8}$`) → `locker`. Otherwise carrier tracking prefixes (`SF` / `JD`) apply, followed by courier code shapes: 2-part letter+digits-4digits (`^[A-Za-z]\d{1,2}-\d{4}$`) → `jd`; 4-digit numeric codes (`^\d{4}$`, excluding calendar years `1900...2099`) → `sfExpress`.
 - **Parcel Lifecycle**: Two states (`pending` and `pickedUp`), plus permanent deletion (full swipe disabled on Delete). The **Picked Up** segment serves as history/undo (swipe to restore); picked-up parcels older than 30 days are auto-pruned locally. No separate archive state.
 - **Quick Add Flow**: Presented via the navigation bar `+` button as a large sheet with `UIPasteControl`, live `PickupParser` preview rows with an inline 1-tap channel switcher menu (plus tap-to-edit detail form), duplicate detection against existing pending parcels (including an explicit duplicate alert on manual entry), and direct **Enter Manually** access from both initial and unparsed states.
-- **Settings Sheet**: Presented via the navigation bar gear button with a leading close button to manage the Yixiaoji Keychain account/sync and install preset iOS Shortcuts (`Capture Current Screen`, `Import from Screenshot`, `Import from Clipboard`) with SMS automation guidance.
+- **Settings Sheet**: Presented via the navigation bar gear button with a leading close button to manage the Yixiaoji Keychain account/sync and install preset iOS Shortcuts (`Capture Current Screen`, `Import from Screenshot`, `Import from Clipboard`, `Import from SMS`) with Message automation guidance.
 - **Locker Unlock Sheet**: Tapping a Locker parcel presents `LockerUnlockViewController` to confirm or choose the cabinet (fail-closed until a cabinet is selected), copy the code, unlock natively, view the opened compartment number (or unconfirmed warning), and mark the parcel picked up in one tap.
 - **Local Persistence**: `Packages/Core` stores parcels in a zero-dependency atomic JSON file at an injectable directory `URL` (keeping `mise test-core` fast on macOS and allowing Phase 3 widgets to switch directly to an App Group container URL).
 
@@ -75,7 +75,7 @@ Each phase must ship a usable, verified app on its own.
 
 ### Phase 2: Unified Shortcuts Ingestion (Option E)
 - `AddParcelsFromTextIntent` (`AppIntents` in main app target) + `AppShortcutsProvider` so iOS Shortcuts covers screenshot OCR (built-in **Extract Text from Image** + Share Sheet), 1-tap current-screen capture, SMS personal automations, and clipboard Action Button / Back Tap via one ingestion path.
-- One-tap preset iCloud Shortcut install links in Settings (`Capture Current Screen`, `Import from Screenshot`, `Import from Clipboard`) plus SMS automation setup guidance.
+- One-tap preset iCloud Shortcut install links in Settings (`Capture Current Screen`, `Import from Screenshot`, `Import from Clipboard`, `Import from SMS`) plus Message automation setup guidance.
 - Automatic foreground dashboard refresh when parcels are added outside the foreground UI.
 - Custom offline Apple Vision OCR (`VNRecognizeTextRequest`) only if built-in Shortcuts text extraction proves insufficient on real screenshots.
 

@@ -600,4 +600,35 @@ struct PickupParserTests {
         #expect(jd.trackingNumber.isEmpty)
         #expect(jd.stationLabel == "Demo Campus Service Station")
     }
+
+    @Test("Parses temporary storage codes, lai-qu/zi-qu phrasing, and Yishoufa station brand")
+    func parsesTemporaryStorageAndLaiQuSMS() throws {
+        let tuxiTemp = try #require(
+            parser.parse("【兔喜生活】您有快递已暂存Sample Store，暂存码11-2-3456，有问题联系13800000000").first
+        )
+        #expect(tuxiTemp.channel == .station)
+        #expect(tuxiTemp.pickupCode == "11-2-3456")
+        #expect(tuxiTemp.stationLabel == "Sample Store")
+
+        let laiQu = try #require(
+            parser.parse("【兔喜生活】您的中国邮政包裹已到Sample Station，凭080400来取，有问题联系13800000000").first
+        )
+        #expect(laiQu.channel == .station)
+        #expect(laiQu.pickupCode == "080400")
+        #expect(laiQu.stationLabel == "Sample Station")
+
+        let ziQu = try #require(
+            parser.parse("【妈妈驿站】您的包裹已到East Store，凭884210自取。").first
+        )
+        #expect(ziQu.channel == .station)
+        #expect(ziQu.pickupCode == "884210")
+        #expect(ziQu.stationLabel == "East Store")
+
+        let yishoufa = try #require(
+            parser.parse("【驿收发】您的包裹已暂存North Store，暂存码884210。").first
+        )
+        #expect(yishoufa.channel == .station)
+        #expect(yishoufa.pickupCode == "884210")
+        #expect(yishoufa.stationLabel == "North Store")
+    }
 }
