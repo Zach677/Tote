@@ -287,4 +287,311 @@ struct LockerUnlockViewControllerTests {
         #expect(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
         #expect(controller.unlockState == .opened(compartment: "07", message: "Opened"))
     }
+
+    @Test
+    func reconcilesStoredSTOLabelPreservingUnlockTargetAndNoteAndFailsClosedWhenUnverified() async throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
+        defer { env.cleanup() }
+
+        let added = try env.store.add(
+            [
+                ParsedParcelDraft(
+                    pickupCode: "05240010",
+                    trackingNumber: "YT0000000000010",
+                    channel: .locker,
+                    stationLabel: "STO",
+                    note: "Keep My Note",
+                    lockerMAC: "MAC-A1",
+                    lockerSiteID: "42"
+                ),
+            ],
+            source: .synced
+        ).added
+        let storedParcel = try #require(added.first)
+
+        // Compare unlock target before vs after label reconciliation.
+        env.yixiaoji.unlockResult = .success(.opened(compartment: "03", message: "Opened", orderSN: "ORD-03"))
+        env.yixiaoji.cabinetsResult = .success([])
+        let beforeController = LockerUnlockViewController(parcel: storedParcel, dependencies: env.dependencies)
+        beforeController.loadViewIfNeeded()
+        await beforeController.performInitialLookup()
+        // Empty cabinet list means name could not be verified — must not falsely claim verified.
+        #expect(!beforeController.isCabinetNameVerified)
+        #expect(beforeController.selectedCabinetName == "STO")
+        #expect(beforeController.selectedCabinetMAC == "MAC-A1")
+        #expect(beforeController.selectedSiteID == "42")
+        await beforeController.performUnlock()
+        let beforeUnlockRequest = try #require(env.yixiaoji.unlockRequests.last)
+
+        // Now provide the real cabinet list and verify STO heals to real cabinet name without altering target or note.
+        env.yixiaoji.cabinetsResult = .success([
+            YixiaojiCabinet(id: "42", name: "Sample Locker A1", mac: "MAC-A1"),
+            YixiaojiCabinet(id: "43", name: "Sample Locker B2", mac: "MAC-B2"),
+        ])
+
+        var callbackParcel: Parcel?
+        let afterController = LockerUnlockViewController(parcel: storedParcel, dependencies: env.dependencies)
+        afterController.onParcelUpdated = { callbackParcel = $0 }
+        afterController.loadViewIfNeeded()
+        await afterController.performInitialLookup()
+
+        #expect(afterController.isCabinetNameVerified)
+        #expect(afterController.selectedCabinetName == "Sample Locker A1")
+        #expect(afterController.selectedCabinetMAC == "MAC-A1")
+        #expect(afterController.selectedSiteID == "42")
+        #expect(callbackParcel?.stationLabel == "Sample Locker A1")
+        #expect(callbackParcel?.note == "Keep My Note")
+        let persisted = try #require(try env.store.load().first(where: { $0.id == storedParcel.id }))
+        #expect(persisted.stationLabel == "Sample Locker A1")
+        #expect(persisted.lockerMAC == "MAC-A1")
+        #expect(persisted.lockerSiteID == "42")
+        #expect(persisted.note == "Keep My Note")
+
+        await afterController.performUnlock()
+        let afterUnlockRequest = try #require(env.yixiaoji.unlockRequests.last)
+        #expect(afterUnlockRequest == beforeUnlockRequest)
+        #expect(
+            afterUnlockRequest == FakeYixiaojiService.UnlockRequest(
+                code: "05240010",
+                cabinetMAC: "MAC-A1",
+                siteID: "42"
+            )
+        )
+    }
+
+    @Test
+    func lateCabinetsResultGuardsManualSwitchNoteEditPickedUpDeletionAndAmbiguousSearch() async throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
+        defer { env.cleanup() }
+
+        let cabinetA = YixiaojiCabinet(id: "42", name: "Sample Locker A1", mac: "MAC-A1")
+        let cabinetB = YixiaojiCabinet(id: "43", name: "Sample Locker B2", mac: "MAC-B2")
+        env.yixiaoji.cabinetsResult = .success([cabinetA, cabinetB])
+        env.yixiaoji.cabinetsDelay = .milliseconds(50)
+
+        // 1. User manually switches cabinet while cabinets list is in flight -> late result must not overwrite.
+        let p1 = try #require(
+            try env.store.add(
+                [
+                    ParsedParcelDraft(
+                        pickupCode: "05240011",
+                        channel: .locker,
+                        stationLabel: "STO",
+                        lockerMAC: "MAC-A1",
+                        lockerSiteID: "42"
+                    ),
+                ],
+                source: .synced
+            ).added.first
+        )
+        let switchController = LockerUnlockViewController(parcel: p1, dependencies: env.dependencies)
+        switchController.loadViewIfNeeded()
+        let switchTask = Task { await switchController.performInitialLookup() }
+        try await Task.sleep(for: .milliseconds(10))
+        switchController.selectCabinet(cabinetB)
+        await switchTask.value
+        #expect(switchController.selectedCabinetName == "Sample Locker B2")
+        #expect(switchController.selectedCabinetMAC == "MAC-B2")
+        #expect(switchController.selectedSiteID == "43")
+        let persistedP1 = try #require(try env.store.load().first(where: { $0.id == p1.id }))
+        #expect(persistedP1.stationLabel == "Sample Locker B2")
+        #expect(persistedP1.lockerMAC == "MAC-B2")
+
+        // 2. Concurrent note edit before late cabinets resolve -> label heals and new note is preserved.
+        let p2 = try #require(
+            try env.store.add(
+                [
+                    ParsedParcelDraft(
+                        pickupCode: "05240012",
+                        channel: .locker,
+                        stationLabel: "STO",
+                        note: "Old Note",
+                        lockerMAC: "MAC-A1",
+                        lockerSiteID: "42"
+                    ),
+                ],
+                source: .synced
+            ).added.first
+        )
+        let noteController = LockerUnlockViewController(parcel: p2, dependencies: env.dependencies)
+        noteController.loadViewIfNeeded()
+        let noteTask = Task { await noteController.performInitialLookup() }
+        try await Task.sleep(for: .milliseconds(10))
+        var editedP2 = p2
+        editedP2.note = "Fresh Note"
+        try env.store.update(editedP2)
+        await noteTask.value
+        let persistedP2 = try #require(try env.store.load().first(where: { $0.id == p2.id }))
+        #expect(persistedP2.stationLabel == "Sample Locker A1")
+        #expect(persistedP2.note == "Fresh Note")
+
+        // 3. Parcel marked picked up mid-flight -> late cabinets resolve must not mutate it.
+        let p3 = try #require(
+            try env.store.add(
+                [
+                    ParsedParcelDraft(
+                        pickupCode: "05240013",
+                        channel: .locker,
+                        stationLabel: "STO",
+                        lockerMAC: "MAC-A1",
+                        lockerSiteID: "42"
+                    ),
+                ],
+                source: .synced
+            ).added.first
+        )
+        let pickedController = LockerUnlockViewController(parcel: p3, dependencies: env.dependencies)
+        pickedController.loadViewIfNeeded()
+        let pickedTask = Task { await pickedController.performInitialLookup() }
+        try await Task.sleep(for: .milliseconds(10))
+        try env.store.markPickedUp(id: p3.id)
+        await pickedTask.value
+        let persistedP3 = try #require(try env.store.load().first(where: { $0.id == p3.id }))
+        #expect(!persistedP3.isPending)
+        #expect(persistedP3.stationLabel == "STO")
+
+        // 4. Parcel deleted mid-flight -> late cabinets resolve must not recreate it.
+        let p4 = try #require(
+            try env.store.add(
+                [
+                    ParsedParcelDraft(
+                        pickupCode: "05240014",
+                        channel: .locker,
+                        stationLabel: "STO",
+                        lockerMAC: "MAC-A1",
+                        lockerSiteID: "42"
+                    ),
+                ],
+                source: .synced
+            ).added.first
+        )
+        let deletedController = LockerUnlockViewController(parcel: p4, dependencies: env.dependencies)
+        deletedController.loadViewIfNeeded()
+        let deletedTask = Task { await deletedController.performInitialLookup() }
+        try await Task.sleep(for: .milliseconds(10))
+        try env.store.delete(id: p4.id)
+        await deletedTask.value
+        #expect(try env.store.load().contains(where: { $0.id == p4.id }) == false)
+
+        // 5. Same pickup code returning two conflicting cabinets fails closed (no auto-match).
+        env.yixiaoji.cabinetsDelay = nil
+        env.yixiaoji.lastSelectedCabinet = nil
+        let p5 = try #require(
+            try env.store.add(
+                [ParsedParcelDraft(pickupCode: "05240015", channel: .locker)],
+                source: .pasted
+            ).added.first
+        )
+        env.yixiaoji.searchResultsByKeyword["05240015"] = [
+            YixiaojiRemoteParcel(pickupCode: "05240015", cabinetMAC: "MAC-A1", siteID: "42"),
+            YixiaojiRemoteParcel(pickupCode: "05240015", cabinetMAC: "MAC-B2", siteID: "43"),
+        ]
+        let conflictController = LockerUnlockViewController(parcel: p5, dependencies: env.dependencies)
+        conflictController.loadViewIfNeeded()
+        await conflictController.performInitialLookup()
+        #expect(!conflictController.didAutoMatchCabinet)
+        #expect(!conflictController.hasExplicitCabinetTarget)
+        #expect(!conflictController.canUnlock)
+    }
+
+    @Test
+    func siteIDOnlyParcelRejectsDisjointMACOnlySameCodeCandidateInPersistenceAndUnlockClient() async throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
+        defer { env.cleanup() }
+
+        let storedParcel = try #require(
+            try env.store.add(
+                [
+                    ParsedParcelDraft(
+                        pickupCode: "05240042",
+                        channel: .locker,
+                        stationLabel: "STO",
+                        note: "Keep Note",
+                        lockerMAC: "",
+                        lockerSiteID: "42"
+                    ),
+                ],
+                source: .synced
+            ).added.first
+        )
+
+        // Same pickup code, but candidate carries ONLY an unverified MAC and no matching siteID.
+        env.yixiaoji.searchResultsByKeyword["05240042"] = [
+            YixiaojiRemoteParcel(
+                pickupCode: "05240042",
+                cabinetName: "Unverified Locker X",
+                cabinetMAC: "MAC-UNVERIFIED",
+                siteID: ""
+            ),
+        ]
+        env.yixiaoji.pendingParcelsResult = .success(
+            YixiaojiPendingSyncBatch(
+                parcels: [
+                    YixiaojiRemoteParcel(
+                        pickupCode: "05240042",
+                        cabinetName: "Unverified Locker Y",
+                        cabinetMAC: "MAC-UNVERIFIED-2",
+                        siteID: ""
+                    ),
+                ],
+                isTruncated: false
+            )
+        )
+        env.yixiaoji.cabinetsResult = .success([])
+
+        let controller = LockerUnlockViewController(parcel: storedParcel, dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+        await controller.performInitialLookup()
+
+        #expect(!controller.didAutoMatchCabinet)
+        #expect(controller.selectedCabinetMAC.isEmpty)
+        #expect(controller.selectedSiteID == "42")
+        #expect(controller.selectedCabinetName == "STO")
+        #expect(!controller.isCabinetNameVerified)
+
+        let reloadedWithoutCabinets = try #require(try env.store.load().first(where: { $0.id == storedParcel.id }))
+        #expect(reloadedWithoutCabinets.lockerMAC.isEmpty)
+        #expect(reloadedWithoutCabinets.lockerSiteID == "42")
+        #expect(reloadedWithoutCabinets.stationLabel == "STO")
+        #expect(reloadedWithoutCabinets.note == "Keep Note")
+
+        await controller.performUnlock()
+        #expect(
+            env.yixiaoji.unlockRequests == [
+                FakeYixiaojiService.UnlockRequest(code: "05240042", cabinetMAC: nil, siteID: "42"),
+            ]
+        )
+
+        // Even when the authoritative cabinets list uniquely resolves siteID 42's name,
+        // the unverified MAC from search must still never be persisted or sent to unlock.
+        env.yixiaoji.cabinetsResult = .success([
+            YixiaojiCabinet(id: "42", name: "Sample Locker A1", mac: "MAC-REAL-42"),
+        ])
+
+        let verifiedController = LockerUnlockViewController(parcel: reloadedWithoutCabinets, dependencies: env.dependencies)
+        verifiedController.loadViewIfNeeded()
+        await verifiedController.performInitialLookup()
+
+        #expect(verifiedController.selectedCabinetMAC.isEmpty)
+        #expect(verifiedController.selectedSiteID == "42")
+        #expect(verifiedController.selectedCabinetName == "Sample Locker A1")
+        #expect(verifiedController.isCabinetNameVerified)
+
+        let reloadedVerified = try #require(try env.store.load().first(where: { $0.id == storedParcel.id }))
+        #expect(reloadedVerified.lockerMAC.isEmpty)
+        #expect(reloadedVerified.lockerSiteID == "42")
+        #expect(reloadedVerified.stationLabel == "Sample Locker A1")
+        #expect(reloadedVerified.note == "Keep Note")
+
+        await verifiedController.performUnlock()
+        #expect(
+            env.yixiaoji.unlockRequests == [
+                FakeYixiaojiService.UnlockRequest(code: "05240042", cabinetMAC: nil, siteID: "42"),
+                FakeYixiaojiService.UnlockRequest(code: "05240042", cabinetMAC: nil, siteID: "42"),
+            ]
+        )
+    }
 }

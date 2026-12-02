@@ -117,6 +117,75 @@ public struct YixiaojiPendingSyncBatch: Equatable, Sendable {
     }
 }
 
+public enum YixiaojiCabinetResolver {
+    /// Strictly matches a locker target `(mac, siteID)` to a single cabinet from
+    /// `/api/express/getLocalizationList`. Fails closed (`nil`) on missing, ambiguous,
+    /// or conflicting identifiers.
+    public static func resolve(
+        mac: String,
+        siteID: String,
+        in cabinets: [YixiaojiCabinet]
+    ) -> YixiaojiCabinet? {
+        let cleanMAC = YixiaojiResponseParser.cleanMAC(mac)
+        let cleanSiteID = YixiaojiResponseParser.cleanSiteID(siteID)
+        guard !cleanMAC.isEmpty || !cleanSiteID.isEmpty else { return nil }
+
+        if !cleanMAC.isEmpty {
+            let macMatches = cabinets.filter { cabinet in
+                let candidateMAC = YixiaojiResponseParser.cleanMAC(cabinet.mac)
+                return !candidateMAC.isEmpty
+                    && candidateMAC.caseInsensitiveCompare(cleanMAC) == .orderedSame
+            }
+            if macMatches.count == 1 {
+                let candidate = macMatches[0]
+                if cleanSiteID.isEmpty || YixiaojiResponseParser.cleanSiteID(candidate.id) == cleanSiteID {
+                    return candidate
+                }
+                return nil
+            }
+            if macMatches.count > 1 {
+                guard !cleanSiteID.isEmpty else { return nil }
+                let narrowed = macMatches.filter {
+                    YixiaojiResponseParser.cleanSiteID($0.id) == cleanSiteID
+                }
+                return narrowed.count == 1 ? narrowed[0] : nil
+            }
+        }
+
+        guard !cleanSiteID.isEmpty else { return nil }
+        let siteMatches = cabinets.filter {
+            YixiaojiResponseParser.cleanSiteID($0.id) == cleanSiteID
+        }
+        guard siteMatches.count == 1 else { return nil }
+
+        let candidate = siteMatches[0]
+        let candidateMAC = YixiaojiResponseParser.cleanMAC(candidate.mac)
+        if !cleanMAC.isEmpty, !candidateMAC.isEmpty,
+           candidateMAC.caseInsensitiveCompare(cleanMAC) != .orderedSame
+        {
+            return nil
+        }
+        return candidate
+    }
+
+    /// Resolves display names (`cabinetName`) for remote parcels without ever mutating
+    /// unlock targets (`cabinetMAC` or `siteID`).
+    public static func resolvingCabinetNames(
+        for parcels: [YixiaojiRemoteParcel],
+        using cabinets: [YixiaojiCabinet]
+    ) -> [YixiaojiRemoteParcel] {
+        guard !cabinets.isEmpty else { return parcels }
+        return parcels.map { parcel in
+            guard let resolved = resolve(mac: parcel.cabinetMAC, siteID: parcel.siteID, in: cabinets) else {
+                return parcel
+            }
+            var updated = parcel
+            updated.cabinetName = resolved.name
+            return updated
+        }
+    }
+}
+
 public enum YixiaojiUnlockResult: Equatable, Sendable {
     case opened(compartment: String, message: String, orderSN: String)
     case paymentRequired(message: String, amount: String, overdueDays: String)
@@ -256,10 +325,13 @@ public enum YixiaojiResponseParser {
             let orderSN = item.orderSn?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !codeValue.isEmpty || !orderSN.isEmpty else { return nil }
 
+            // `/api/wechat/search` uses `address` for courier/carrier tags (such as carrier codes),
+            // not the locker cabinet name. Real cabinet names are resolved strictly via
+            // `YixiaojiCabinetResolver` against `/api/express/getLocalizationList`.
             return YixiaojiRemoteParcel(
                 pickupCode: codeValue,
                 trackingNumber: orderSN,
-                cabinetName: item.address?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                cabinetName: "",
                 cabinetMAC: cleanMAC(item.bindMac?.stringValue ?? ""),
                 siteID: cleanSiteID(item.expressUids?.stringValue ?? ""),
                 mobile: item.mobile?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
@@ -468,7 +540,6 @@ private extension YixiaojiResponseParser {
     struct SearchItemPayload: Decodable {
         let takeCode: LossyValue?
         let orderSn: LossyValue?
-        let address: LossyValue?
         let bindMac: LossyValue?
         let expressUids: LossyValue?
         let mobile: LossyValue?
@@ -478,7 +549,6 @@ private extension YixiaojiResponseParser {
         enum CodingKeys: String, CodingKey {
             case takeCode = "take_code"
             case orderSn = "order_sn"
-            case address
             case bindMac = "bind_mac"
             case expressUids = "express_uids"
             case mobile

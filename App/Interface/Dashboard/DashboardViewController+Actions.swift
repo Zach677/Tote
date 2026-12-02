@@ -70,10 +70,12 @@ extension DashboardViewController {
         }
 
         do {
+            let baselineParcels = try dependencies.parcelStore.load()
             let batch = try await dependencies.yixiaoji.fetchPendingParcels()
             let result = try dependencies.parcelStore.syncSyncedParcels(
                 batch.parcels.map { $0.makeDraft() },
-                markMissingSyncedLockerParcelsPickedUp: !batch.isTruncated
+                markMissingSyncedLockerParcelsPickedUp: !batch.isTruncated,
+                baselineParcels: baselineParcels
             )
             reloadParcels(animatingDifferences: true)
             return result

@@ -1,4 +1,5 @@
 import AppIntents
+import Foundation
 import UIKit
 
 @main
@@ -10,5 +11,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         self.dependencies = dependencies
         super.init()
         AppDependencyManager.shared.add(dependency: dependencies.parcelStore)
+    }
+
+    func application(
+        _: UIApplication,
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            AirCrashReports.start(
+                apiKey: FeedbackConfig.appKey,
+                endpoint: FeedbackConfig.crashEndpoint,
+                teamID: FeedbackConfig.teamID
+            )
+        }
+        return true
     }
 }

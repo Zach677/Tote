@@ -13,6 +13,7 @@ struct AppDependencies {
     let clipboard: any ClipboardManaging
     let launcher: any ExternalLaunching
     let yixiaoji: any YixiaojiServicing
+    let feedback: any FeedbackServicing
     let notificationCenter: NotificationCenter
     let parser: PickupParser
     let deduplicator: ParcelDeduplicator
@@ -22,6 +23,7 @@ struct AppDependencies {
         clipboard: any ClipboardManaging,
         launcher: any ExternalLaunching,
         yixiaoji: any YixiaojiServicing,
+        feedback: any FeedbackServicing = LiveFeedbackClient(),
         notificationCenter: NotificationCenter = .default,
         parser: PickupParser = PickupParser(),
         deduplicator: ParcelDeduplicator = ParcelDeduplicator()
@@ -30,6 +32,7 @@ struct AppDependencies {
         self.clipboard = clipboard
         self.launcher = launcher
         self.yixiaoji = yixiaoji
+        self.feedback = feedback
         self.notificationCenter = notificationCenter
         self.parser = parser
         self.deduplicator = deduplicator

@@ -150,9 +150,13 @@ public struct ParcelStore: Sendable {
     /// When `markMissingSyncedLockerParcelsPickedUp` is true (only safe when remote fetch completed
     /// with `code == 1` and without pagination truncation), pending `source == .synced` locker parcels
     /// absent from `drafts` are marked picked up.
+    /// When `baselineParcels` (a snapshot taken before the remote fetch started) is provided,
+    /// parcels that existed as pending at sync start and were deleted, marked picked up, or edited
+    /// locally while the sync was in flight are never recreated or overwritten by stale sync data.
     public func syncSyncedParcels(
         _ drafts: [ParsedParcelDraft],
-        markMissingSyncedLockerParcelsPickedUp: Bool = false
+        markMissingSyncedLockerParcelsPickedUp: Bool = false,
+        baselineParcels: [Parcel]? = nil
     ) throws -> AddParcelsResult {
         let validDrafts = drafts.filter(\.isValid)
         if validDrafts.isEmpty, !markMissingSyncedLockerParcelsPickedUp {
@@ -160,19 +164,77 @@ public struct ParcelStore: Sendable {
         }
 
         var parcels = try load()
+        let initialDiskByID = Dictionary(parcels.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let initialDiskPending = parcels.filter(\.isPending)
         let deduplicator = ParcelDeduplicator()
         let timestamp = now()
+        let baselineByID = baselineParcels.map {
+            Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        }
+        let baselinePending = baselineParcels?.filter(\.isPending)
+        let baselineContestedIDs = baselinePending.map {
+            Self.contestedExistingIDs(for: validDrafts, against: $0)
+        } ?? []
+        let diskContestedIDs = Self.contestedExistingIDs(for: validDrafts, against: initialDiskPending)
 
         var addedIDs: [UUID] = []
         var updatedIDs: [UUID] = []
-        var matchedParcelIDs: Set<UUID> = []
+        var matchedParcelIDs: Set<UUID> = baselineContestedIDs.union(diskContestedIDs)
         var skippedDuplicateCount = 0
         var markedPickedUpCount = 0
         var firstAffectedID: UUID?
 
         for draft in validDrafts {
-            let kind = deduplicator.classify(draft, against: parcels)
-            switch kind {
+            var resolvedOutcome: SyncMatchOutcome?
+
+            if let baselinePending, let baselineByID {
+                let baselineOutcome = Self.matchSyncedDraft(
+                    draft,
+                    against: baselinePending,
+                    excluding: baselineContestedIDs
+                )
+                switch baselineOutcome {
+                case .new:
+                    resolvedOutcome = nil
+                case let .ambiguous(protectedIDs):
+                    // Ambiguous match in baseline -> fail closed: never overwrite, never duplicate,
+                    // and protect ambiguous candidates from being falsely marked picked up.
+                    matchedParcelIDs.formUnion(protectedIDs)
+                    skippedDuplicateCount += 1
+                    continue
+                case let .unique(baselineKind):
+                    let baselineMatchedID = baselineKind.existingID
+                    if let baselineParcel = baselineByID[baselineMatchedID] {
+                        guard let diskParcel = initialDiskByID[baselineMatchedID] else {
+                            // Deleted locally while this sync was in flight -> never recreate.
+                            skippedDuplicateCount += 1
+                            continue
+                        }
+                        guard diskParcel.isPending else {
+                            // Marked picked up locally while this sync was in flight -> never duplicate/resurrect.
+                            skippedDuplicateCount += 1
+                            continue
+                        }
+                        if Self.hasLocalChanges(diskParcel, since: baselineParcel) {
+                            // Modified locally (e.g. manual rename, cabinet switch, or note edit)
+                            // while this sync was in flight -> preserve local state and do not mark missing.
+                            matchedParcelIDs.insert(baselineMatchedID)
+                            skippedDuplicateCount += 1
+                            continue
+                        }
+                        // Reuse the uniquely matched, cabinet-verified baseline ID directly instead
+                        // of re-classifying across all current parcels by pickup code.
+                        resolvedOutcome = baselineOutcome
+                    }
+                }
+            }
+
+            let finalOutcome = resolvedOutcome ?? Self.matchSyncedDraft(
+                draft,
+                against: parcels.filter(\.isPending),
+                excluding: diskContestedIDs
+            )
+            switch finalOutcome {
             case .new:
                 let parcel = draft.makeParcel(source: .synced, now: timestamp)
                 parcels.append(parcel)
@@ -181,50 +243,89 @@ public struct ParcelStore: Sendable {
                 if firstAffectedID == nil {
                     firstAffectedID = parcel.id
                 }
-            case let .upgradeTrackingOnly(existingID):
-                guard let index = parcels.firstIndex(where: { $0.id == existingID }) else {
-                    continue
-                }
-                var merged = deduplicator.merge(draft, into: parcels[index], updatedAt: timestamp)
-                if merged.channel == .locker {
-                    merged.source = .synced
-                }
-                parcels[index] = merged
-                matchedParcelIDs.insert(existingID)
-                if !addedIDs.contains(existingID), !updatedIDs.contains(existingID) {
-                    updatedIDs.append(existingID)
-                }
-                if firstAffectedID == nil {
-                    firstAffectedID = existingID
-                }
-            case let .duplicate(existingID):
-                matchedParcelIDs.insert(existingID)
-                guard let index = parcels.firstIndex(where: { $0.id == existingID }) else {
+            case let .ambiguous(protectedIDs):
+                matchedParcelIDs.formUnion(protectedIDs)
+                skippedDuplicateCount += 1
+            case let .unique(kind):
+                let existingID = kind.existingID
+                if resolvedOutcome == nil,
+                   let baselineByID,
+                   let baselineParcel = baselineByID[existingID],
+                   let diskParcel = initialDiskByID[existingID],
+                   Self.hasLocalChanges(diskParcel, since: baselineParcel)
+                {
+                    // Existing parcel was unmatchable/contested in baseline, then edited locally
+                    // mid-flight into a matching target -> preserve the local edit without duplicating.
+                    matchedParcelIDs.insert(existingID)
                     skippedDuplicateCount += 1
                     continue
                 }
-                let existing = parcels[index]
-                var merged = deduplicator.merge(draft, into: existing, updatedAt: timestamp)
-                if merged.channel == .locker, existing.isPending {
-                    merged.source = .synced
-                }
-                let changedMetadata = merged.stationLabel != existing.stationLabel
-                    || merged.trackingNumber != existing.trackingNumber
-                    || merged.lockerMAC != existing.lockerMAC
-                    || merged.lockerSiteID != existing.lockerSiteID
-                    || merged.channel != existing.channel
-                    || merged.pickupCode != existing.pickupCode
-                    || merged.source != existing.source
-                if changedMetadata {
+                switch kind {
+                case let .upgradeTrackingOnly(existingID):
+                    guard let index = parcels.firstIndex(where: { $0.id == existingID }) else {
+                        skippedDuplicateCount += 1
+                        continue
+                    }
+                    let existing = parcels[index]
+                    guard !Self.hasConflictingLockerTarget(existing: existing, incoming: draft) else {
+                        skippedDuplicateCount += 1
+                        continue
+                    }
+                    var merged = Self.mergeSyncedDraft(
+                        draft,
+                        into: existing,
+                        deduplicator: deduplicator,
+                        updatedAt: timestamp
+                    )
+                    if merged.channel == .locker {
+                        merged.source = .synced
+                    }
                     parcels[index] = merged
+                    matchedParcelIDs.insert(existingID)
                     if !addedIDs.contains(existingID), !updatedIDs.contains(existingID) {
                         updatedIDs.append(existingID)
                     }
                     if firstAffectedID == nil {
                         firstAffectedID = existingID
                     }
-                } else {
-                    skippedDuplicateCount += 1
+                case let .duplicate(existingID):
+                    guard let index = parcels.firstIndex(where: { $0.id == existingID }) else {
+                        skippedDuplicateCount += 1
+                        continue
+                    }
+                    let existing = parcels[index]
+                    guard !Self.hasConflictingLockerTarget(existing: existing, incoming: draft) else {
+                        skippedDuplicateCount += 1
+                        continue
+                    }
+                    matchedParcelIDs.insert(existingID)
+                    var merged = Self.mergeSyncedDraft(
+                        draft,
+                        into: existing,
+                        deduplicator: deduplicator,
+                        updatedAt: timestamp
+                    )
+                    if merged.channel == .locker, existing.isPending {
+                        merged.source = .synced
+                    }
+                    let changedMetadata = merged.stationLabel != existing.stationLabel
+                        || merged.trackingNumber != existing.trackingNumber
+                        || merged.lockerMAC != existing.lockerMAC
+                        || merged.lockerSiteID != existing.lockerSiteID
+                        || merged.channel != existing.channel
+                        || merged.pickupCode != existing.pickupCode
+                        || merged.source != existing.source
+                    if changedMetadata {
+                        parcels[index] = merged
+                        if !addedIDs.contains(existingID), !updatedIDs.contains(existingID) {
+                            updatedIDs.append(existingID)
+                        }
+                        if firstAffectedID == nil {
+                            firstAffectedID = existingID
+                        }
+                    } else {
+                        skippedDuplicateCount += 1
+                    }
                 }
             }
         }
@@ -237,6 +338,15 @@ public struct ParcelStore: Sendable {
                       parcel.channel == .locker,
                       !matchedParcelIDs.contains(parcel.id)
                 else { continue }
+
+                if let baselineByID {
+                    guard let baselineParcel = baselineByID[parcel.id],
+                          let diskParcel = initialDiskByID[parcel.id],
+                          !Self.hasLocalChanges(diskParcel, since: baselineParcel)
+                    else {
+                        continue
+                    }
+                }
 
                 parcels[index].status = .pickedUp(at: timestamp)
                 parcels[index].updatedAt = timestamp
@@ -259,6 +369,50 @@ public struct ParcelStore: Sendable {
             markedPickedUpCount: markedPickedUpCount,
             firstAffectedID: firstAffectedID
         )
+    }
+
+    /// Conditionally updates only `stationLabel` on an existing pending locker parcel
+    /// when its persisted locker target and label still match the snapshot used for
+    /// resolution. Never alters `lockerMAC`, `lockerSiteID`, `note`, `pickupCode`,
+    /// `trackingNumber`, or `status`, and never recreates a deleted record.
+    @discardableResult
+    public func reconcileStationLabel(
+        id: UUID,
+        expectedStationLabel: String,
+        expectedLockerMAC: String,
+        expectedLockerSiteID: String,
+        resolvedLabel: String
+    ) throws -> Parcel? {
+        let cleanResolved = resolvedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanResolved.isEmpty else { return nil }
+
+        let expectedLabel = expectedStationLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedMAC = expectedLockerMAC.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSite = expectedLockerSiteID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expectedMAC.isEmpty || !expectedSite.isEmpty else { return nil }
+
+        var parcels = try load()
+        guard let index = parcels.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+
+        let current = parcels[index]
+        let currentMAC = current.lockerMAC.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentSite = current.lockerSiteID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.isPending,
+              current.channel == .locker,
+              current.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) == expectedLabel,
+              currentMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
+              currentSite == expectedSite,
+              current.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) != cleanResolved
+        else {
+            return nil
+        }
+
+        parcels[index].stationLabel = cleanResolved
+        parcels[index].updatedAt = now()
+        try saveParcelsToDisk(parcels)
+        return parcels[index]
     }
 
     @discardableResult
@@ -319,6 +473,372 @@ public struct ParcelStore: Sendable {
         parcels.remove(at: index)
         try saveParcelsToDisk(parcels)
         return parcels
+    }
+}
+
+// MARK: - Locker Target Identity
+
+public extension ParcelStore {
+    /// Returns `true` when an existing locker target cannot be proven to match an incoming
+    /// candidate. When an existing target is already set, at least one locker identifier
+    /// (`lockerMAC` or `lockerSiteID`) must be present on both sides and equal, and any
+    /// other shared identifier must not disagree.
+    static func hasConflictingLockerTarget(
+        existingMAC: String,
+        existingSiteID: String,
+        incomingMAC: String,
+        incomingSiteID: String
+    ) -> Bool {
+        switch lockerTargetRelation(
+            existingMAC: existingMAC,
+            existingSiteID: existingSiteID,
+            incomingMAC: incomingMAC,
+            incomingSiteID: incomingSiteID
+        ) {
+        case .provenMatch, .existingUntargeted:
+            false
+        case .provenDifferent, .unverifiable:
+            true
+        }
+    }
+}
+
+// MARK: - Sync Helpers
+
+private extension ParcelStore {
+    enum LockerTargetRelation {
+        /// Both sides carry targets, share at least one equal identifier (MAC or siteID),
+        /// and do not disagree on any shared identifier.
+        case provenMatch
+        /// Existing parcel has no locker target yet and may be enriched by incoming sync data.
+        case existingUntargeted
+        /// Both sides carry the same identifier type with different values (definitely different cabinets).
+        case provenDifferent
+        /// Existing parcel has a locker target, but no shared identifier exists on both sides.
+        case unverifiable
+    }
+
+    enum SyncMatchKind {
+        case upgradeTrackingOnly(existingID: UUID)
+        case duplicate(existingID: UUID)
+
+        var existingID: UUID {
+            switch self {
+            case let .upgradeTrackingOnly(existingID), let .duplicate(existingID):
+                existingID
+            }
+        }
+    }
+
+    enum SyncMatchOutcome {
+        case new
+        case unique(SyncMatchKind)
+        case ambiguous(protectedIDs: [UUID])
+    }
+
+    static func lockerTargetRelation(
+        existingMAC: String,
+        existingSiteID: String,
+        incomingMAC: String,
+        incomingSiteID: String
+    ) -> LockerTargetRelation {
+        let cleanExistingMAC = YixiaojiResponseParser.cleanMAC(existingMAC)
+        let cleanIncomingMAC = YixiaojiResponseParser.cleanMAC(incomingMAC)
+        let cleanExistingSite = YixiaojiResponseParser.cleanSiteID(existingSiteID)
+        let cleanIncomingSite = YixiaojiResponseParser.cleanSiteID(incomingSiteID)
+
+        let existingHasTarget = !cleanExistingMAC.isEmpty || !cleanExistingSite.isEmpty
+        guard existingHasTarget else { return .existingUntargeted }
+
+        let incomingHasTarget = !cleanIncomingMAC.isEmpty || !cleanIncomingSite.isEmpty
+        guard incomingHasTarget else { return .unverifiable }
+
+        let macsBothPresent = !cleanExistingMAC.isEmpty && !cleanIncomingMAC.isEmpty
+        if macsBothPresent,
+           cleanExistingMAC.caseInsensitiveCompare(cleanIncomingMAC) != .orderedSame
+        {
+            return .provenDifferent
+        }
+
+        let sitesBothPresent = !cleanExistingSite.isEmpty && !cleanIncomingSite.isEmpty
+        if sitesBothPresent, cleanExistingSite != cleanIncomingSite {
+            return .provenDifferent
+        }
+
+        if macsBothPresent || sitesBothPresent {
+            return .provenMatch
+        }
+
+        return .unverifiable
+    }
+
+    static func contestedExistingIDs(
+        for drafts: [ParsedParcelDraft],
+        against pending: [Parcel]
+    ) -> Set<UUID> {
+        guard drafts.count > 1, !pending.isEmpty else { return [] }
+
+        var contested: Set<UUID> = []
+        for existing in pending {
+            let claimingDrafts = drafts.filter { isDraftCompatibleForClaiming($0, existing: existing) }
+            guard claimingDrafts.count > 1 else { continue }
+
+            var hasDistinctCompetitors = false
+            outer: for i in 0 ..< (claimingDrafts.count - 1) {
+                for j in (i + 1) ..< claimingDrafts.count {
+                    if !areSameRemoteIdentity(claimingDrafts[i], claimingDrafts[j]) {
+                        hasDistinctCompetitors = true
+                        break outer
+                    }
+                }
+            }
+            if hasDistinctCompetitors {
+                contested.insert(existing.id)
+            }
+        }
+        return contested
+    }
+
+    static func isDraftCompatibleForClaiming(
+        _ draft: ParsedParcelDraft,
+        existing: Parcel
+    ) -> Bool {
+        guard draft.isValid, existing.isPending else { return false }
+
+        let matchesByPickupCode: Bool = {
+            guard draft.hasPickupCode,
+                  existing.hasPickupCode,
+                  existing.channel == draft.channel,
+                  existing.normalizedPickupCode == draft.normalizedPickupCode
+            else { return false }
+
+            if draft.hasTrackingNumber,
+               existing.hasTrackingNumber,
+               draft.normalizedTrackingNumber != existing.normalizedTrackingNumber
+            {
+                return false
+            }
+            return true
+        }()
+
+        let matchesByTrackingNumber = draft.hasTrackingNumber
+            && existing.hasTrackingNumber
+            && existing.normalizedTrackingNumber == draft.normalizedTrackingNumber
+
+        guard matchesByPickupCode || matchesByTrackingNumber else { return false }
+
+        switch lockerTargetRelation(
+            existingMAC: existing.lockerMAC,
+            existingSiteID: existing.lockerSiteID,
+            incomingMAC: draft.lockerMAC,
+            incomingSiteID: draft.lockerSiteID
+        ) {
+        case .provenMatch, .existingUntargeted:
+            return true
+        case .provenDifferent, .unverifiable:
+            return false
+        }
+    }
+
+    /// Returns `true` only when two drafts in the same sync batch can be proven to describe the
+    /// same remote parcel rather than distinct parcels competing for an under-specified local row.
+    static func areSameRemoteIdentity(
+        _ lhs: ParsedParcelDraft,
+        _ rhs: ParsedParcelDraft
+    ) -> Bool {
+        guard lhs.channel == rhs.channel else { return false }
+
+        if lhs.hasTrackingNumber, rhs.hasTrackingNumber,
+           lhs.normalizedTrackingNumber != rhs.normalizedTrackingNumber
+        {
+            return false
+        }
+
+        if lhs.hasPickupCode, rhs.hasPickupCode,
+           lhs.normalizedPickupCode != rhs.normalizedPickupCode
+        {
+            return false
+        }
+
+        let sharesPickupCode = lhs.hasPickupCode && rhs.hasPickupCode
+            && lhs.normalizedPickupCode == rhs.normalizedPickupCode
+        let sharesTracking = lhs.hasTrackingNumber && rhs.hasTrackingNumber
+            && lhs.normalizedTrackingNumber == rhs.normalizedTrackingNumber
+        guard sharesPickupCode || sharesTracking else { return false }
+
+        let lhsHasTarget = !YixiaojiResponseParser.cleanMAC(lhs.lockerMAC).isEmpty
+            || !YixiaojiResponseParser.cleanSiteID(lhs.lockerSiteID).isEmpty
+        let rhsHasTarget = !YixiaojiResponseParser.cleanMAC(rhs.lockerMAC).isEmpty
+            || !YixiaojiResponseParser.cleanSiteID(rhs.lockerSiteID).isEmpty
+
+        if lhsHasTarget, rhsHasTarget {
+            return lockerTargetRelation(
+                existingMAC: lhs.lockerMAC,
+                existingSiteID: lhs.lockerSiteID,
+                incomingMAC: rhs.lockerMAC,
+                incomingSiteID: rhs.lockerSiteID
+            ) == .provenMatch
+        }
+
+        return !lhsHasTarget && !rhsHasTarget
+    }
+
+    static func matchSyncedDraft(
+        _ draft: ParsedParcelDraft,
+        against pending: [Parcel],
+        excluding excludedIDs: Set<UUID> = []
+    ) -> SyncMatchOutcome {
+        guard draft.isValid else { return .new }
+        let eligiblePending = excludedIDs.isEmpty
+            ? pending
+            : pending.filter { !excludedIDs.contains($0.id) }
+
+        if draft.hasPickupCode {
+            let pickupMatches: [(parcel: Parcel, kind: SyncMatchKind)] = eligiblePending.compactMap { candidate in
+                guard candidate.hasPickupCode,
+                      candidate.channel == draft.channel,
+                      candidate.normalizedPickupCode == draft.normalizedPickupCode
+                else { return nil }
+
+                if draft.hasTrackingNumber,
+                   candidate.hasTrackingNumber,
+                   draft.normalizedTrackingNumber != candidate.normalizedTrackingNumber
+                {
+                    return nil
+                }
+                return (candidate, .duplicate(existingID: candidate.id))
+            }
+            if let resolved = resolveSyncCandidates(pickupMatches, draft: draft) {
+                return resolved
+            }
+        }
+
+        if draft.hasTrackingNumber {
+            let trackingMatches: [(parcel: Parcel, kind: SyncMatchKind)] = eligiblePending.compactMap { candidate in
+                guard candidate.hasTrackingNumber,
+                      candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
+                else { return nil }
+
+                let kind: SyncMatchKind = (candidate.isTrackingOnly && draft.hasPickupCode)
+                    ? .upgradeTrackingOnly(existingID: candidate.id)
+                    : .duplicate(existingID: candidate.id)
+                return (candidate, kind)
+            }
+            if let resolved = resolveSyncCandidates(trackingMatches, draft: draft) {
+                return resolved
+            }
+        }
+
+        return .new
+    }
+
+    static func resolveSyncCandidates(
+        _ matches: [(parcel: Parcel, kind: SyncMatchKind)],
+        draft: ParsedParcelDraft
+    ) -> SyncMatchOutcome? {
+        guard !matches.isEmpty else { return nil }
+
+        var provenMatches: [(parcel: Parcel, kind: SyncMatchKind)] = []
+        var untargetedMatches: [(parcel: Parcel, kind: SyncMatchKind)] = []
+        var unverifiableMatches: [(parcel: Parcel, kind: SyncMatchKind)] = []
+
+        for match in matches {
+            let relation = lockerTargetRelation(
+                existingMAC: match.parcel.lockerMAC,
+                existingSiteID: match.parcel.lockerSiteID,
+                incomingMAC: draft.lockerMAC,
+                incomingSiteID: draft.lockerSiteID
+            )
+            switch relation {
+            case .provenMatch:
+                provenMatches.append(match)
+            case .existingUntargeted:
+                untargetedMatches.append(match)
+            case .unverifiable:
+                unverifiableMatches.append(match)
+            case .provenDifferent:
+                break
+            }
+        }
+
+        if provenMatches.count == 1 {
+            return .unique(provenMatches[0].kind)
+        }
+        if provenMatches.count > 1 {
+            if draft.hasTrackingNumber {
+                let exactTracking = provenMatches.filter {
+                    $0.parcel.hasTrackingNumber
+                        && $0.parcel.normalizedTrackingNumber == draft.normalizedTrackingNumber
+                }
+                if exactTracking.count == 1 {
+                    return .unique(exactTracking[0].kind)
+                }
+            }
+            return .ambiguous(protectedIDs: provenMatches.map(\.parcel.id))
+        }
+
+        if !unverifiableMatches.isEmpty {
+            return .ambiguous(protectedIDs: (unverifiableMatches + untargetedMatches).map(\.parcel.id))
+        }
+
+        if untargetedMatches.count == 1 {
+            return .unique(untargetedMatches[0].kind)
+        }
+        if untargetedMatches.count > 1 {
+            if draft.hasTrackingNumber {
+                let exactTracking = untargetedMatches.filter {
+                    $0.parcel.hasTrackingNumber
+                        && $0.parcel.normalizedTrackingNumber == draft.normalizedTrackingNumber
+                }
+                if exactTracking.count == 1 {
+                    return .unique(exactTracking[0].kind)
+                }
+            }
+            return .ambiguous(protectedIDs: untargetedMatches.map(\.parcel.id))
+        }
+
+        return nil
+    }
+
+    /// Compares semantic parcel fields rather than `createdAt`/`updatedAt` so ISO-8601
+    /// millisecond truncation on unrelated disk saves never looks like a local edit.
+    static func hasLocalChanges(_ current: Parcel, since baseline: Parcel) -> Bool {
+        current.pickupCode != baseline.pickupCode
+            || current.trackingNumber != baseline.trackingNumber
+            || current.channel != baseline.channel
+            || current.stationLabel != baseline.stationLabel
+            || current.note != baseline.note
+            || current.lockerMAC != baseline.lockerMAC
+            || current.lockerSiteID != baseline.lockerSiteID
+            || current.isPending != baseline.isPending
+            || current.source != baseline.source
+    }
+
+    static func hasConflictingLockerTarget(existing: Parcel, incoming: ParsedParcelDraft) -> Bool {
+        hasConflictingLockerTarget(
+            existingMAC: existing.lockerMAC,
+            existingSiteID: existing.lockerSiteID,
+            incomingMAC: incoming.lockerMAC,
+            incomingSiteID: incoming.lockerSiteID
+        )
+    }
+
+    static func mergeSyncedDraft(
+        _ draft: ParsedParcelDraft,
+        into existing: Parcel,
+        deduplicator: ParcelDeduplicator,
+        updatedAt: Date
+    ) -> Parcel {
+        var merged = deduplicator.merge(draft, into: existing, updatedAt: updatedAt)
+        let existingMAC = existing.lockerMAC.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !existingMAC.isEmpty {
+            merged.lockerMAC = existingMAC
+        }
+        let existingSite = existing.lockerSiteID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !existingSite.isEmpty {
+            merged.lockerSiteID = existingSite
+        }
+        return merged
     }
 }
 

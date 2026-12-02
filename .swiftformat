@@ -1,2 +1,2 @@
 --swiftversion 6.0
---exclude .build,.DerivedData,Vendor
+--exclude .build,.DerivedData,Vendor,App/Vendor

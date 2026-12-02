@@ -282,4 +282,119 @@ struct DashboardViewControllerTests {
         #expect(controller.parcels.count == 2)
         #expect(controller.dataSource.snapshot().sectionIdentifiers.contains(.channel(.locker)))
     }
+
+    @Test
+    func pullToRefreshWithDelayedCabinetsPreservesConcurrentEditPickupDeleteAndAddsNewParcel() async throws {
+        let token = "dash-delayed-sync-\(UUID().uuidString)"
+        let session = YixiaojiSession(uid: "1001", token: token, username: "demo", defaultSiteID: "42")
+        let sessionStore = InMemoryYixiaojiSessionStore(session: session)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TokenRoutedYixiaojiURLProtocol.self]
+        let liveClient = LiveYixiaojiClient(sessionStore: sessionStore, urlSession: URLSession(configuration: config))
+
+        let cabinetsStarted = DispatchSemaphore(value: 0)
+        let allowCabinetsToFinish = DispatchSemaphore(value: 0)
+
+        TokenRoutedYixiaojiURLProtocol.register(token: token) { request in
+            switch request.url?.path ?? "" {
+            case "/api/wechat/search":
+                return (
+                    200,
+                    Data(
+                        #"{"code":1,"data":[{"take_code":"05240201","order_sn":"YT0000000000201","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0},{"take_code":"05240202","order_sn":"YT0000000000202","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0},{"take_code":"05240203","order_sn":"YT0000000000203","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0},{"take_code":"05240204","order_sn":"YT0000000000204","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0},{"take_code":"05240299","order_sn":"YT0000000000299","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0}]}"#.utf8
+                    )
+                )
+            case "/api/express/getLocalizationList":
+                cabinetsStarted.signal()
+                _ = allowCabinetsToFinish.wait(timeout: .now() + 5)
+                return (
+                    200,
+                    Data(
+                        #"{"code":1,"data":{"express_uids":"42","data":[{"id":42,"name":"Sample Locker A1","address":"Demo Road 1","city":"Demo City","mac":"MAC-A1"}]}}"#.utf8
+                    )
+                )
+            default:
+                return (404, Data())
+            }
+        }
+        defer {
+            allowCabinetsToFinish.signal()
+            TokenRoutedYixiaojiURLProtocol.unregister(token: token)
+        }
+
+        let directoryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ToteDashboardSyncTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+
+        let store = ParcelStore(directoryURL: directoryURL)
+        let dependencies = AppDependencies(
+            parcelStore: store,
+            clipboard: FakeClipboardService(),
+            launcher: FakeExternalLauncher(),
+            yixiaoji: liveClient,
+            feedback: FakeFeedbackService(),
+            notificationCenter: NotificationCenter()
+        )
+
+        let seeded = try store.add(
+            [
+                ParsedParcelDraft(pickupCode: "05240201", trackingNumber: "YT0000000000201", channel: .locker, stationLabel: "STO", lockerMAC: "MAC-A1", lockerSiteID: "42"),
+                ParsedParcelDraft(pickupCode: "05240202", trackingNumber: "YT0000000000202", channel: .locker, stationLabel: "STO", lockerMAC: "MAC-A1", lockerSiteID: "42"),
+                ParsedParcelDraft(pickupCode: "05240203", trackingNumber: "YT0000000000203", channel: .locker, stationLabel: "STO", lockerMAC: "MAC-A1", lockerSiteID: "42"),
+                ParsedParcelDraft(pickupCode: "05240204", trackingNumber: "YT0000000000204", channel: .locker, stationLabel: "STO", lockerMAC: "MAC-A1", lockerSiteID: "42"),
+            ],
+            source: .synced
+        ).added
+        let editedParcel = seeded[0]
+        let pickedUpParcel = seeded[1]
+        let deletedParcel = seeded[2]
+        let untouchedParcel = seeded[3]
+
+        let controller = DashboardViewController(dependencies: dependencies)
+        controller.loadViewIfNeeded()
+
+        let syncTask = Task { await controller.syncYixiaojiIfSignedIn() }
+
+        let didPauseAtCabinets = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let result = cabinetsStarted.wait(timeout: .now() + 5)
+                continuation.resume(returning: result == .success)
+            }
+        }
+        try #require(didPauseAtCabinets)
+
+        // Interleave manual edit, pickup, and deletion while the cabinets list is still in flight.
+        var renamed = editedParcel
+        renamed.stationLabel = "Custom Locker Name"
+        try store.update(renamed)
+        #expect(controller.markParcelPickedUp(id: pickedUpParcel.id))
+        #expect(controller.deleteParcel(id: deletedParcel.id))
+
+        allowCabinetsToFinish.signal()
+        let syncResult = await syncTask.value
+        #expect(syncResult?.added.map(\.pickupCode) == ["05240299"])
+        #expect(syncResult?.updated.map(\.id) == [untouchedParcel.id])
+        #expect(syncResult?.markedPickedUpCount == 0)
+
+        let persisted = try store.load()
+        #expect(persisted.count == 4)
+
+        let persistedEdited = try #require(persisted.first(where: { $0.id == editedParcel.id }))
+        #expect(persistedEdited.isPending)
+        #expect(persistedEdited.stationLabel == "Custom Locker Name")
+
+        let persistedPickedUp = persisted.filter { $0.pickupCode == "05240202" }
+        #expect(persistedPickedUp.count == 1)
+        #expect(!persistedPickedUp[0].isPending)
+
+        #expect(!persisted.contains(where: { $0.pickupCode == "05240203" }))
+
+        let persistedUntouched = try #require(persisted.first(where: { $0.id == untouchedParcel.id }))
+        #expect(persistedUntouched.isPending)
+        #expect(persistedUntouched.stationLabel == "Sample Locker A1")
+
+        let persistedNew = try #require(persisted.first(where: { $0.pickupCode == "05240299" }))
+        #expect(persistedNew.isPending)
+        #expect(persistedNew.stationLabel == "Sample Locker A1")
+    }
 }

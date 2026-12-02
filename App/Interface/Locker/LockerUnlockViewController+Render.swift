@@ -28,9 +28,15 @@ private extension LockerUnlockViewController {
             return
         }
 
-        cabinetValueLabel.text = selectedCabinetName.isEmpty
-            ? String(localized: "Choose Locker")
-            : selectedCabinetName
+        if hasExplicitCabinetTarget {
+            cabinetValueLabel.text = selectedCabinetName.isEmpty
+                ? String(localized: "Locker Name Unconfirmed")
+                : selectedCabinetName
+        } else {
+            cabinetValueLabel.text = selectedCabinetName.isEmpty
+                ? String(localized: "Choose Locker")
+                : selectedCabinetName
+        }
 
         if isLoadingCabinets {
             cabinetSpinner.startAnimating()
@@ -38,7 +44,7 @@ private extension LockerUnlockViewController {
             cabinetSpinner.stopAnimating()
         }
 
-        if didAutoMatchCabinet, !selectedCabinetMAC.isEmpty {
+        if didAutoMatchCabinet, !selectedCabinetMAC.isEmpty, isCabinetNameVerified {
             cabinetStatusLabel.text = String(localized: "Matched to this parcel’s locker")
             cabinetStatusLabel.textColor = .systemGreen
             cabinetStatusLabel.isHidden = false
@@ -47,7 +53,13 @@ private extension LockerUnlockViewController {
             cabinetStatusLabel.textColor = .secondaryLabel
             cabinetStatusLabel.isHidden = false
         } else if hasExplicitCabinetTarget {
-            cabinetStatusLabel.text = String(localized: "Selected locker for opening")
+            if isLoadingCabinets {
+                cabinetStatusLabel.text = String(localized: "Checking locker name…")
+            } else if isCabinetNameVerified {
+                cabinetStatusLabel.text = String(localized: "Selected locker for opening")
+            } else {
+                cabinetStatusLabel.text = String(localized: "Locker target saved, but its name couldn’t be verified. Confirm the locker before opening.")
+            }
             cabinetStatusLabel.textColor = .secondaryLabel
             cabinetStatusLabel.isHidden = false
         } else {
@@ -73,9 +85,13 @@ private extension LockerUnlockViewController {
     }
 
     func makeCabinetMenu() -> UIMenu {
+        let matchedCabinet = YixiaojiCabinetResolver.resolve(
+            mac: selectedCabinetMAC,
+            siteID: selectedSiteID,
+            in: availableCabinets
+        )
         let actions = availableCabinets.map { cabinet in
-            let isSelected = (!selectedSiteID.isEmpty && cabinet.id == selectedSiteID)
-                || (!selectedCabinetName.isEmpty && cabinet.name == selectedCabinetName)
+            let isSelected = matchedCabinet == cabinet
             return UIAction(
                 title: cabinet.name,
                 subtitle: cabinet.displayDetail.isEmpty ? nil : cabinet.displayDetail,

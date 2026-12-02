@@ -45,6 +45,22 @@
         }
       }
     },
+    "A screenshot exceeds the 8 MB upload limit." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A screenshot exceeds the 8 MB upload limit."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单张截图不能超过 8 MB。"
+          }
+        }
+      }
+    },
     "Account" : {
       "localizations" : {
         "en" : {
@@ -137,6 +153,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "从文本添加包裹"
+          }
+        }
+      }
+    },
+    "Add Screenshots" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Screenshots"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加截图"
           }
         }
       }
@@ -477,6 +509,22 @@
         }
       }
     },
+    "Checking locker name…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking locker name…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在核实快递柜名称…"
+          }
+        }
+      }
+    },
     "Choose Locker" : {
       "localizations" : {
         "en" : {
@@ -781,6 +829,22 @@
         }
       }
     },
+    "Couldn’t prepare one of the screenshots for upload." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t prepare one of the screenshots for upload."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有截图无法处理，请换一张再试。"
+          }
+        }
+      }
+    },
     "Couldn’t reach Yixiaoji. Check your connection and try again." : {
       "localizations" : {
         "en" : {
@@ -825,6 +889,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法安全保存登录状态，请重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t send feedback. Check your connection and try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t send feedback. Check your connection and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能发送反馈，请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t send feedback. Please try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t send feedback. Please try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能发送反馈，请稍后重试。"
           }
         }
       }
@@ -1005,6 +1101,22 @@
         }
       }
     },
+    "Enter feedback text or attach at least one screenshot." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter feedback text or attach at least one screenshot."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请填写反馈内容，或至少添加一张截图。"
+          }
+        }
+      }
+    },
     "Extract pickup codes and tracking numbers from text, SMS messages, or screenshots and save them to Tote." : {
       "localizations" : {
         "en" : {
@@ -1017,6 +1129,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "从文本、短信或截图中提取取件码和快递单号并保存到 Tote。"
+          }
+        }
+      }
+    },
+    "Feedback" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "反馈"
+          }
+        }
+      }
+    },
+    "Feedback must be %lld characters or fewer." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback must be %lld characters or fewer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "反馈内容不能超过 %lld 字。"
           }
         }
       }
@@ -1165,6 +1309,22 @@
         }
       }
     },
+    "Locker Name Unconfirmed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locker Name Unconfirmed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "柜名未确认"
+          }
+        }
+      }
+    },
     "Locker Opened" : {
       "localizations" : {
         "en" : {
@@ -1193,6 +1353,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快递柜包裹已是最新。"
+          }
+        }
+      }
+    },
+    "Locker target saved, but its name couldn’t be verified. Confirm the locker before opening." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locker target saved, but its name couldn’t be verified. Confirm the locker before opening."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存开柜目标，但未能核实柜名，开柜前请先确认面前的快递柜。"
           }
         }
       }
@@ -1321,6 +1497,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未识别到取件码或快递单号。"
+          }
+        }
+      }
+    },
+    "No valid response from the feedback server." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No valid response from the feedback server."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "反馈服务返回异常，请稍后重试。"
           }
         }
       }
@@ -1757,6 +1949,22 @@
         }
       }
     },
+    "Remove Screenshot" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Screenshot"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除截图"
+          }
+        }
+      }
+    },
     "Restore" : {
       "localizations" : {
         "en" : {
@@ -1849,6 +2057,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前选择的开柜站点"
+          }
+        }
+      }
+    },
+    "Send" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送"
+          }
+        }
+      }
+    },
+    "Send Feedback" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send Feedback"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提交反馈"
+          }
+        }
+      }
+    },
+    "Send a bug report or suggestion directly to the developer." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send a bug report or suggestion directly to the developer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遇到问题或有建议，可以直接发给开发者。"
           }
         }
       }
@@ -2169,6 +2425,22 @@
         }
       }
     },
+    "Thank You" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thank You"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "感谢反馈"
+          }
+        }
+      }
+    },
     "Tote reads the text only when you tap Paste. Nothing leaves your iPhone." : {
       "localizations" : {
         "en" : {
@@ -2213,6 +2485,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试"
+          }
+        }
+      }
+    },
+    "Up to 4 screenshots. App version and device model are sent along. Hide visible pickup codes or phone numbers in text and screenshots before sending." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up to 4 screenshots. App version and device model are sent along. Hide visible pickup codes or phone numbers in text and screenshots before sending."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多可附 4 张截图，发送时会附带应用版本和设备型号。提交前请先涂掉文字或截图里可见的取件码和手机号。"
           }
         }
       }
@@ -2277,6 +2565,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待取件码"
+          }
+        }
+      }
+    },
+    "What happened, or what would you like to see?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What happened, or what would you like to see?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说说你遇到的问题，或者希望改进的地方…"
           }
         }
       }
@@ -2373,6 +2677,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "宜小集登录凭证仅保存在本机 iOS 钥匙串中。"
+          }
+        }
+      }
+    },
+    "Your feedback has been sent." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your feedback has been sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的反馈已发送。"
           }
         }
       }

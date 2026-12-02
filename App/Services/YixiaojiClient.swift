@@ -101,6 +101,17 @@ final class LiveYixiaojiClient: YixiaojiServicing {
             }
         }
 
+        if !collected.isEmpty {
+            do {
+                let cabinets = try await fetchCabinets(keyword: "")
+                collected = YixiaojiCabinetResolver.resolvingCabinetNames(for: collected, using: cabinets)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Best-effort: cabinet lookup failure must never block parcel sync.
+            }
+        }
+
         return YixiaojiPendingSyncBatch(parcels: collected, isTruncated: isTruncated)
     }
 

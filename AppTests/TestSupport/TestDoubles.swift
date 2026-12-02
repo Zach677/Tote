@@ -1,6 +1,7 @@
 @testable import App
 import Core
 import Foundation
+import UIKit
 
 final class FakeClipboardService: ClipboardManaging {
     private(set) var copiedValues: [String] = []
@@ -47,6 +48,27 @@ final class InMemoryYixiaojiSessionStore: YixiaojiSessionStoring {
     }
 }
 
+final class FakeFeedbackService: FeedbackServicing {
+    struct Submission {
+        let message: String
+        let images: [UIImage]
+    }
+
+    var sendDelay: Duration?
+    var sendError: (any Error)?
+    private(set) var submissions: [Submission] = []
+
+    func sendFeedback(message: String, images: [UIImage]) async throws {
+        if let sendDelay {
+            try await Task.sleep(for: sendDelay)
+        }
+        if let sendError {
+            throw sendError
+        }
+        submissions.append(Submission(message: message, images: images))
+    }
+}
+
 final class FakeYixiaojiService: YixiaojiServicing {
     struct UnlockRequest: Equatable {
         let code: String
@@ -65,6 +87,7 @@ final class FakeYixiaojiService: YixiaojiServicing {
     )
     var searchResultsByKeyword: [String: [YixiaojiRemoteParcel]] = [:]
     var searchDelay: Duration?
+    var cabinetsDelay: Duration?
     var unlockDelay: Duration?
     var cabinetsResult: Result<[YixiaojiCabinet], any Error> = .success([])
     var unlockResult: Result<YixiaojiUnlockResult, any Error> = .success(
@@ -117,6 +140,9 @@ final class FakeYixiaojiService: YixiaojiServicing {
         guard currentSession != nil else {
             throw YixiaojiAPIError.notSignedIn
         }
+        if let cabinetsDelay {
+            try await Task.sleep(for: cabinetsDelay)
+        }
         return try cabinetsResult.get()
     }
 
@@ -137,6 +163,7 @@ struct TestEnvironment {
     let clipboard: FakeClipboardService
     let launcher: FakeExternalLauncher
     let yixiaoji: FakeYixiaojiService
+    let feedback: FakeFeedbackService
     let notificationCenter: NotificationCenter
     let store: ParcelStore
     let directoryURL: URL
@@ -151,6 +178,7 @@ struct TestEnvironment {
         let clipboard = FakeClipboardService()
         let launcher = FakeExternalLauncher()
         let yixiaoji = FakeYixiaojiService(session: yixiaojiSession)
+        let feedback = FakeFeedbackService()
         let notificationCenter = NotificationCenter()
 
         self.directoryURL = directoryURL
@@ -158,12 +186,14 @@ struct TestEnvironment {
         self.clipboard = clipboard
         self.launcher = launcher
         self.yixiaoji = yixiaoji
+        self.feedback = feedback
         self.notificationCenter = notificationCenter
         dependencies = AppDependencies(
             parcelStore: store,
             clipboard: clipboard,
             launcher: launcher,
             yixiaoji: yixiaoji,
+            feedback: feedback,
             notificationCenter: notificationCenter
         )
     }
@@ -171,4 +201,66 @@ struct TestEnvironment {
     func cleanup() {
         try? FileManager.default.removeItem(at: directoryURL)
     }
+}
+
+final nonisolated class TokenRoutedYixiaojiURLProtocol: URLProtocol {
+    typealias Handler = @Sendable (URLRequest) throws -> (Int, Data)
+
+    private nonisolated(unsafe) static var handlersByToken: [String: Handler] = [:]
+    private static let lock = NSLock()
+
+    static func register(token: String, handler: @escaping Handler) {
+        lock.lock()
+        handlersByToken[token] = handler
+        lock.unlock()
+    }
+
+    static func unregister(token: String) {
+        lock.lock()
+        handlersByToken.removeValue(forKey: token)
+        lock.unlock()
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let token = request.value(forHTTPHeaderField: "token")
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        Self.lock.lock()
+        let handler = Self.handlersByToken[token]
+        Self.lock.unlock()
+
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        do {
+            let (statusCode, data) = try handler(request)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

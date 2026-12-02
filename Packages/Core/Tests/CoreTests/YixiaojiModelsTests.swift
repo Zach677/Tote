@@ -59,7 +59,7 @@ struct YixiaojiModelsTests {
         }
     }
 
-    @Test("Parses search results with zero and non-zero bind_mac and filters picked-up state")
+    @Test("Parses search results without treating address carrier tags as cabinetName")
     func parsesSearchParcels() throws {
         let searchJSON = Data(
             """
@@ -70,7 +70,7 @@ struct YixiaojiModelsTests {
                 {
                   "take_code": 5240000,
                   "order_sn": "YT0000000000000",
-                  "address": "Sample Locker A1",
+                  "address": "STO",
                   "bind_mac": "AA:BB:CC:DD:EE:01",
                   "express_uids": 42,
                   "mobile": "13800000000",
@@ -80,7 +80,7 @@ struct YixiaojiModelsTests {
                 {
                   "take_code": "05240001",
                   "order_sn": "JD0000000000000",
-                  "address": "Sample Locker B2",
+                  "address": "YTO",
                   "bind_mac": 0,
                   "express_uids": "43,",
                   "is_get": 1,
@@ -96,12 +96,13 @@ struct YixiaojiModelsTests {
 
         #expect(parcels[0].pickupCode == "5240000")
         #expect(parcels[0].trackingNumber == "YT0000000000000")
-        #expect(parcels[0].cabinetName == "Sample Locker A1")
+        #expect(parcels[0].cabinetName.isEmpty)
         #expect(parcels[0].cabinetMAC == "AA:BB:CC:DD:EE:01")
         #expect(parcels[0].siteID == "42")
         #expect(!parcels[0].isPickedUp)
 
         #expect(parcels[1].pickupCode == "05240001")
+        #expect(parcels[1].cabinetName.isEmpty)
         #expect(parcels[1].cabinetMAC.isEmpty)
         #expect(parcels[1].siteID == "43")
         #expect(parcels[1].isPickedUp)
@@ -265,5 +266,84 @@ struct YixiaojiModelsTests {
         #expect(syncedParcel.isPickedUp)
         #expect(unconfirmedPastedParcel.isPending)
         #expect(unconfirmedPastedParcel.source == .pasted)
+    }
+
+    @Test("YixiaojiCabinetResolver matches strictly by MAC then siteID and fails closed on conflicts")
+    func cabinetResolverStrictMatchingAndFailClosed() {
+        let cabinets = [
+            YixiaojiCabinet(id: "42", name: "Sample Locker A1", mac: "AA:BB:CC:DD:EE:01"),
+            YixiaojiCabinet(id: "43", name: "Sample Locker B2", mac: ""),
+            YixiaojiCabinet(id: "44", name: "Sample Locker C3", mac: "AA:BB:CC:DD:EE:03"),
+        ]
+
+        // 1. Exact MAC match (case-insensitive) with matching or empty siteID.
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "aa:bb:cc:dd:ee:01", siteID: "42", in: cabinets)?.name
+                == "Sample Locker A1"
+        )
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "aa:bb:cc:dd:ee:01", siteID: "", in: cabinets)?.name
+                == "Sample Locker A1"
+        )
+
+        // 2. MAC matches one cabinet, but siteID points to another -> fail closed.
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "AA:BB:CC:DD:EE:01", siteID: "43", in: cabinets) == nil
+        )
+
+        // 3. Fallback to unique siteID when cabinet's MAC is empty.
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "AA:BB:CC:DD:EE:99", siteID: "43", in: cabinets)?.name
+                == "Sample Locker B2"
+        )
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "", siteID: "43", in: cabinets)?.name
+                == "Sample Locker B2"
+        )
+
+        // 4. SiteID matches a cabinet whose MAC disagrees with parcel MAC -> fail closed.
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "AA:BB:CC:DD:EE:99", siteID: "44", in: cabinets) == nil
+        )
+
+        // 5. Duplicate MAC fails closed unless uniquely narrowed by siteID.
+        let duplicateMACs = [
+            YixiaojiCabinet(id: "50", name: "Locker North", mac: "AA:BB:CC:DD:EE:50"),
+            YixiaojiCabinet(id: "51", name: "Locker South", mac: "AA:BB:CC:DD:EE:50"),
+        ]
+        #expect(YixiaojiCabinetResolver.resolve(mac: "AA:BB:CC:DD:EE:50", siteID: "", in: duplicateMACs) == nil)
+        #expect(
+            YixiaojiCabinetResolver.resolve(mac: "AA:BB:CC:DD:EE:50", siteID: "51", in: duplicateMACs)?.name
+                == "Locker South"
+        )
+
+        // 6. Duplicate siteID fails closed without MAC disambiguation.
+        let duplicateSites = [
+            YixiaojiCabinet(id: "60", name: "Locker East", mac: ""),
+            YixiaojiCabinet(id: "60", name: "Locker West", mac: ""),
+        ]
+        #expect(YixiaojiCabinetResolver.resolve(mac: "", siteID: "60", in: duplicateSites) == nil)
+
+        // 7. Missing identifiers fail closed.
+        #expect(YixiaojiCabinetResolver.resolve(mac: "", siteID: "", in: cabinets) == nil)
+
+        // 8. resolvingCabinetNames updates only cabinetName, never cabinetMAC or siteID.
+        let rawParcels = [
+            YixiaojiRemoteParcel(pickupCode: "05240000", cabinetName: "", cabinetMAC: "aa:bb:cc:dd:ee:01", siteID: ""),
+            YixiaojiRemoteParcel(pickupCode: "05240001", cabinetName: "", cabinetMAC: "AA:BB:CC:DD:EE:99", siteID: "43"),
+            YixiaojiRemoteParcel(pickupCode: "05240002", cabinetName: "", cabinetMAC: "AA:BB:CC:DD:EE:01", siteID: "44"),
+        ]
+        let resolved = YixiaojiCabinetResolver.resolvingCabinetNames(for: rawParcels, using: cabinets)
+        #expect(resolved[0].cabinetName == "Sample Locker A1")
+        #expect(resolved[0].cabinetMAC == "aa:bb:cc:dd:ee:01")
+        #expect(resolved[0].siteID.isEmpty)
+
+        #expect(resolved[1].cabinetName == "Sample Locker B2")
+        #expect(resolved[1].cabinetMAC == "AA:BB:CC:DD:EE:99")
+        #expect(resolved[1].siteID == "43")
+
+        #expect(resolved[2].cabinetName.isEmpty)
+        #expect(resolved[2].cabinetMAC == "AA:BB:CC:DD:EE:01")
+        #expect(resolved[2].siteID == "44")
     }
 }

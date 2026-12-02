@@ -5,6 +5,7 @@ import UIKit
 nonisolated enum SettingsSection: Hashable {
     case yixiaoji
     case shortcuts
+    case feedback
 }
 
 nonisolated enum SettingsItem: Hashable {
@@ -14,6 +15,7 @@ nonisolated enum SettingsItem: Hashable {
     case yixiaojiOpenSafari
     case yixiaojiSignOut
     case shortcut(PresetShortcut)
+    case sendFeedback
 }
 
 final class SettingsViewController: UIViewController {
@@ -84,6 +86,17 @@ final class SettingsViewController: UIViewController {
         }
     }
 
+    func presentFeedback() {
+        let feedbackController = FeedbackViewController(dependencies: dependencies)
+        let navigationController = UINavigationController(rootViewController: feedbackController)
+        if let sheet = navigationController.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
+        present(navigationController, animated: true)
+    }
+
     @discardableResult
     func syncYixiaojiNow() async -> AddParcelsResult? {
         guard isYixiaojiSignedIn, !isSyncingYixiaoji else { return nil }
@@ -96,10 +109,12 @@ final class SettingsViewController: UIViewController {
         }
 
         do {
+            let baselineParcels = try dependencies.parcelStore.load()
             let batch = try await dependencies.yixiaoji.fetchPendingParcels()
             let result = try dependencies.parcelStore.syncSyncedParcels(
                 batch.parcels.map { $0.makeDraft() },
-                markMissingSyncedLockerParcelsPickedUp: !batch.isTruncated
+                markMissingSyncedLockerParcelsPickedUp: !batch.isTruncated,
+                baselineParcels: baselineParcels
             )
             let totalChanged = result.added.count + result.updated.count + result.markedPickedUpCount
             if totalChanged > 0 {
@@ -179,6 +194,8 @@ private extension SettingsViewController {
                 config.text = String(localized: "Yixiaoji Locker")
             case .shortcuts:
                 config.text = String(localized: "Shortcuts")
+            case .feedback:
+                config.text = String(localized: "Feedback")
             }
             headerCell.contentConfiguration = config
         }
@@ -202,6 +219,16 @@ private extension SettingsViewController {
             footerCell.contentConfiguration = config
         }
 
+        let feedbackFooterRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+            elementKind: UICollectionView.elementKindSectionFooter
+        ) { footerCell, _, _ in
+            var config = UIListContentConfiguration.footer()
+            config.textProperties.font = .preferredFont(forTextStyle: .footnote)
+            config.textProperties.color = .secondaryLabel
+            config.text = String(localized: "Send a bug report or suggestion directly to the developer.")
+            footerCell.contentConfiguration = config
+        }
+
         dataSource = UICollectionViewDiffableDataSource<SettingsSection, SettingsItem>(
             collectionView: collectionView
         ) { collectionView, indexPath, item in
@@ -219,6 +246,9 @@ private extension SettingsViewController {
                 }
                 if section == .shortcuts {
                     return collectionView.dequeueConfiguredReusableSupplementary(using: shortcutsFooterRegistration, for: indexPath)
+                }
+                if section == .feedback {
+                    return collectionView.dequeueConfiguredReusableSupplementary(using: feedbackFooterRegistration, for: indexPath)
                 }
             }
             return nil
@@ -307,6 +337,17 @@ private extension SettingsViewController {
             let symbol = UIImageView(image: UIImage(systemName: "arrow.up.forward.app"))
             symbol.tintColor = .tertiaryLabel
             cell.accessories = [.customView(configuration: .init(customView: symbol, placement: .trailing()))]
+
+        case .sendFeedback:
+            var content = UIListContentConfiguration.cell()
+            content.image = UIImage(systemName: "bubble.left.and.text.bubble.right")
+            content.imageProperties.tintColor = .tintColor
+            content.text = String(localized: "Send Feedback")
+            content.textProperties.font = .preferredFont(forTextStyle: .body)
+            content.textProperties.color = .label
+            content.textProperties.adjustsFontForContentSizeCategory = true
+            cell.contentConfiguration = content
+            cell.accessories = [.disclosureIndicator()]
         }
     }
 
@@ -327,7 +368,7 @@ private extension SettingsViewController {
     func applySnapshot(animatingDifferences: Bool) {
         let existingItems = Set(dataSource.snapshot().itemIdentifiers)
         var snapshot = NSDiffableDataSourceSnapshot<SettingsSection, SettingsItem>()
-        snapshot.appendSections([.yixiaoji, .shortcuts])
+        snapshot.appendSections([.yixiaoji, .shortcuts, .feedback])
 
         let yixiaojiItems: [SettingsItem] = if isYixiaojiSignedIn {
             [.yixiaojiAccount, .yixiaojiSyncNow, .yixiaojiOpenSafari, .yixiaojiSignOut]
@@ -336,6 +377,7 @@ private extension SettingsViewController {
         }
         snapshot.appendItems(yixiaojiItems, toSection: .yixiaoji)
         snapshot.appendItems(PresetShortcut.allCases.map(SettingsItem.shortcut), toSection: .shortcuts)
+        snapshot.appendItems([.sendFeedback], toSection: .feedback)
 
         let reconfigureItems = snapshot.itemIdentifiers.filter { existingItems.contains($0) }
         if !reconfigureItems.isEmpty {
@@ -395,6 +437,8 @@ extension SettingsViewController: UICollectionViewDelegate {
             signOutYixiaoji()
         case let .shortcut(preset):
             openShortcut(preset)
+        case .sendFeedback:
+            presentFeedback()
         case .yixiaojiAccount:
             break
         }
@@ -404,7 +448,7 @@ extension SettingsViewController: UICollectionViewDelegate {
         switch item {
         case .yixiaojiAccount:
             false
-        case .yixiaojiSignIn, .yixiaojiOpenSafari, .yixiaojiSignOut, .shortcut:
+        case .yixiaojiSignIn, .yixiaojiOpenSafari, .yixiaojiSignOut, .shortcut, .sendFeedback:
             true
         case .yixiaojiSyncNow:
             !isSyncingYixiaoji

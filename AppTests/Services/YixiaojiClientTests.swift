@@ -233,6 +233,62 @@ struct YixiaojiClientTests {
             try await client.unlockParcel(code: "05240000", cabinetMAC: "MAC-A1", siteID: "42")
         }
     }
+
+    @Test
+    func fetchPendingParcelsIgnoresCarrierAddressResolvesCabinetNameAndFallsBackCleanly() async throws {
+        let session = YixiaojiSession(uid: "1024", token: "tok-1", username: "demo", defaultSiteID: "42")
+        let sessionStore = InMemoryYixiaojiSessionStore(session: session)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubYixiaojiURLProtocol.self]
+        let urlSession = URLSession(configuration: config)
+        let client = LiveYixiaojiClient(sessionStore: sessionStore, urlSession: urlSession)
+
+        // 1. Search returns carrier code "STO" in `address`; cabinets list resolves real cabinet name.
+        StubYixiaojiURLProtocol.setHandler { request in
+            switch request.url?.path ?? "" {
+            case "/api/wechat/search":
+                (
+                    200,
+                    Data(#"{"code":1,"data":[{"take_code":"05240030","order_sn":"YT0000000000030","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0}]}"#.utf8)
+                )
+            case "/api/express/getLocalizationList":
+                (
+                    200,
+                    Data(#"{"code":1,"data":{"express_uids":"42","data":[{"id":42,"name":"Sample Locker A1","address":"Demo Road 1","city":"Demo City","mac":"MAC-A1"}]}}"#.utf8)
+                )
+            default:
+                (404, Data())
+            }
+        }
+        defer { StubYixiaojiURLProtocol.setHandler(nil) }
+
+        let resolvedBatch = try await client.fetchPendingParcels()
+        #expect(resolvedBatch.parcels.count == 1)
+        #expect(resolvedBatch.parcels[0].cabinetName == "Sample Locker A1")
+        #expect(resolvedBatch.parcels[0].cabinetMAC == "MAC-A1")
+        #expect(resolvedBatch.parcels[0].siteID == "42")
+
+        // 2. When cabinets list fails, sync still succeeds with empty cabinetName (never "STO") and intact target.
+        StubYixiaojiURLProtocol.setHandler { request in
+            switch request.url?.path ?? "" {
+            case "/api/wechat/search":
+                (
+                    200,
+                    Data(#"{"code":1,"data":[{"take_code":"05240030","order_sn":"YT0000000000030","address":"STO","bind_mac":"MAC-A1","express_uids":"42","is_get":0,"is_open":0}]}"#.utf8)
+                )
+            case "/api/express/getLocalizationList":
+                (500, Data("Server Error".utf8))
+            default:
+                (404, Data())
+            }
+        }
+
+        let fallbackBatch = try await client.fetchPendingParcels()
+        #expect(fallbackBatch.parcels.count == 1)
+        #expect(fallbackBatch.parcels[0].cabinetName.isEmpty)
+        #expect(fallbackBatch.parcels[0].cabinetMAC == "MAC-A1")
+        #expect(fallbackBatch.parcels[0].siteID == "42")
+    }
 }
 
 private final nonisolated class CapturedRequests: @unchecked Sendable {

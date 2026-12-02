@@ -23,6 +23,7 @@ final class LockerUnlockViewController: UIViewController {
     private(set) var availableCabinets: [YixiaojiCabinet] = []
     private(set) var isLoadingCabinets = false
     private(set) var didAutoMatchCabinet = false
+    private(set) var isCabinetNameVerified = false
     private(set) var isUsingLastSelectedCabinet = false
     private var userSelectedCabinetManually = false
     private var lookupGeneration = 0
@@ -118,37 +119,75 @@ final class LockerUnlockViewController: UIViewController {
         // check Yixiaoji keyword search first, then fall back to pending parcels list.
         // Never overwrite a manual selection made while awaiting network responses.
         if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty, parcel.hasPickupCode {
+            let initialLabel = selectedCabinetName
+            let initialMAC = selectedCabinetMAC
+            let initialSiteID = selectedSiteID
             let searchMatches = await (try? dependencies.yixiaoji.searchParcels(keyword: parcel.pickupCode)) ?? []
             guard !Task.isCancelled, lookupGeneration == generation else { return }
 
             if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty,
                let bestMatch = findBestRemoteMatch(in: searchMatches)
             {
-                applyMatchedRemoteParcel(bestMatch)
+                applyMatchedRemoteParcel(
+                    bestMatch,
+                    expectedLabel: initialLabel,
+                    expectedMAC: initialMAC,
+                    expectedSiteID: initialSiteID
+                )
             } else if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty,
                       let pendingBatch = try? await dependencies.yixiaoji.fetchPendingParcels(),
                       !Task.isCancelled, lookupGeneration == generation,
                       !userSelectedCabinetManually, selectedCabinetMAC.isEmpty,
                       let bestMatch = findBestRemoteMatch(in: pendingBatch.parcels)
             {
-                applyMatchedRemoteParcel(bestMatch)
+                applyMatchedRemoteParcel(
+                    bestMatch,
+                    expectedLabel: initialLabel,
+                    expectedMAC: initialMAC,
+                    expectedSiteID: initialSiteID
+                )
             }
         }
+
+        let snapshotLabel = selectedCabinetName
+        let snapshotMAC = selectedCabinetMAC
+        let snapshotSiteID = selectedSiteID
 
         if let cabinets = try? await dependencies.yixiaoji.fetchCabinets(keyword: "") {
             guard !Task.isCancelled, lookupGeneration == generation else { return }
             availableCabinets = cabinets
-            if selectedCabinetName.isEmpty, !selectedSiteID.isEmpty,
-               let matched = cabinets.first(where: { $0.id == selectedSiteID })
+
+            if !userSelectedCabinetManually,
+               selectedCabinetMAC == snapshotMAC,
+               selectedSiteID == snapshotSiteID,
+               selectedCabinetName == snapshotLabel
             {
-                selectedCabinetName = matched.name
-            }
-            if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty, selectedSiteID.isEmpty {
-                if let last = dependencies.yixiaoji.lastSelectedCabinet {
-                    selectedCabinetName = last.name
+                if hasExplicitCabinetTarget {
+                    if let matched = YixiaojiCabinetResolver.resolve(
+                        mac: snapshotMAC,
+                        siteID: snapshotSiteID,
+                        in: cabinets
+                    ) {
+                        reconcileResolvedCabinetName(
+                            matched.name,
+                            expectedLabel: snapshotLabel,
+                            expectedMAC: snapshotMAC,
+                            expectedSiteID: snapshotSiteID
+                        )
+                    } else {
+                        isCabinetNameVerified = false
+                    }
+                } else if let last = dependencies.yixiaoji.lastSelectedCabinet {
+                    let resolvedLast = YixiaojiCabinetResolver.resolve(
+                        mac: last.mac,
+                        siteID: last.id,
+                        in: cabinets
+                    ) ?? last
+                    selectedCabinetName = resolvedLast.name
                     selectedCabinetMAC = last.mac
                     selectedSiteID = last.id
                     isUsingLastSelectedCabinet = true
+                    isCabinetNameVerified = !resolvedLast.name.isEmpty
                 }
             }
         }
@@ -161,13 +200,10 @@ final class LockerUnlockViewController: UIViewController {
         selectedCabinetMAC = cabinet.mac
         selectedSiteID = cabinet.id
         didAutoMatchCabinet = false
+        isCabinetNameVerified = !cabinet.name.isEmpty
         dependencies.yixiaoji.lastSelectedCabinet = cabinet
 
-        var updated = parcel
-        updated.stationLabel = cabinet.name
-        updated.lockerMAC = cabinet.mac
-        updated.lockerSiteID = cabinet.id
-        persistUpdatedParcel(updated)
+        persistManualCabinetSelection(cabinet)
 
         if case .failed = unlockState {
             unlockState = .ready
@@ -336,63 +372,166 @@ private extension LockerUnlockViewController {
         let targetIsPureDigits = Self.isASCIIPureDigits(normalizedTarget)
         let strippedTarget = String(normalizedTarget.drop(while: { $0 == "0" }))
 
-        let match = candidates.first { candidate in
+        let matches = candidates.filter { candidate in
             let code = candidate.makeDraft().normalizedPickupCode
+            let codeMatches: Bool
             if code == normalizedTarget {
-                return true
+                codeMatches = true
+            } else if targetIsPureDigits,
+                      Self.isASCIIPureDigits(code),
+                      !strippedTarget.isEmpty,
+                      code.count != normalizedTarget.count
+            {
+                let strippedCode = String(code.drop(while: { $0 == "0" }))
+                codeMatches = strippedCode == strippedTarget
+            } else {
+                codeMatches = false
             }
-            // Only tolerate leading-zero stripping when both codes are pure ASCII digits
-            // (JSON integer coercion) and one is a leading-zero prefix of the other.
-            guard targetIsPureDigits,
-                  Self.isASCIIPureDigits(code),
-                  !strippedTarget.isEmpty,
-                  code.count != normalizedTarget.count
+            guard codeMatches,
+                  !candidate.cabinetMAC.isEmpty || !candidate.siteID.isEmpty || !candidate.cabinetName.isEmpty
             else {
                 return false
             }
-            let strippedCode = String(code.drop(while: { $0 == "0" }))
-            return strippedCode == strippedTarget
+            if ParcelStore.hasConflictingLockerTarget(
+                existingMAC: selectedCabinetMAC,
+                existingSiteID: selectedSiteID,
+                incomingMAC: candidate.cabinetMAC,
+                incomingSiteID: candidate.siteID
+            ) {
+                return false
+            }
+            return true
         }
 
-        guard let match,
-              !match.cabinetMAC.isEmpty || !match.siteID.isEmpty || !match.cabinetName.isEmpty
-        else {
+        guard let first = matches.first else { return nil }
+
+        // Fail closed when multiple remote parcels share the same pickup code
+        // but point to different cabinets.
+        let distinctTargets = Set(
+            matches.compactMap { candidate -> String? in
+                let mac = YixiaojiResponseParser.cleanMAC(candidate.cabinetMAC).lowercased()
+                let site = YixiaojiResponseParser.cleanSiteID(candidate.siteID)
+                guard !mac.isEmpty || !site.isEmpty else { return nil }
+                return "\(mac)|\(site)"
+            }
+        )
+        guard distinctTargets.count <= 1 else {
             return nil
         }
-        return match
+        return first
     }
 
     static func isASCIIPureDigits(_ value: String) -> Bool {
         !value.isEmpty && value.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
     }
 
-    func applyMatchedRemoteParcel(_ remote: YixiaojiRemoteParcel) {
-        isUsingLastSelectedCabinet = false
-        if !remote.cabinetName.isEmpty {
-            selectedCabinetName = remote.cabinetName
-        }
-        if !remote.cabinetMAC.isEmpty {
-            selectedCabinetMAC = remote.cabinetMAC
-            didAutoMatchCabinet = true
-        }
-        if !remote.siteID.isEmpty {
-            selectedSiteID = remote.siteID
+    func applyMatchedRemoteParcel(
+        _ remote: YixiaojiRemoteParcel,
+        expectedLabel: String,
+        expectedMAC: String,
+        expectedSiteID: String
+    ) {
+        // Reload the latest persisted record so concurrent edits (such as note changes)
+        // are preserved and deleted or picked-up parcels are never mutated or recreated.
+        guard let current = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
+              current.isPending
+        else {
+            return
         }
 
-        var updated = parcel
-        if !remote.cabinetName.isEmpty {
+        // Reuse the shared locker target identity rule and verify the persisted target
+        // has not changed concurrently while lookup was in flight.
+        guard current.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
+              current.lockerSiteID == expectedSiteID,
+              !ParcelStore.hasConflictingLockerTarget(
+                  existingMAC: current.lockerMAC,
+                  existingSiteID: current.lockerSiteID,
+                  incomingMAC: remote.cabinetMAC,
+                  incomingSiteID: remote.siteID
+              )
+        else {
+            return
+        }
+
+        var updated = current
+        if !remote.cabinetName.isEmpty,
+           current.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+           == expectedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        {
             updated.stationLabel = remote.cabinetName
         }
-        if !remote.cabinetMAC.isEmpty {
+        if updated.lockerMAC.isEmpty, !remote.cabinetMAC.isEmpty {
             updated.lockerMAC = remote.cabinetMAC
         }
-        if !remote.siteID.isEmpty {
+        if updated.lockerSiteID.isEmpty, !remote.siteID.isEmpty {
             updated.lockerSiteID = remote.siteID
         }
         if updated.trackingNumber.isEmpty, !remote.trackingNumber.isEmpty {
             updated.trackingNumber = remote.trackingNumber
         }
+
+        isUsingLastSelectedCabinet = false
+        selectedCabinetName = updated.stationLabel
+        selectedCabinetMAC = updated.lockerMAC
+        selectedSiteID = updated.lockerSiteID
+        didAutoMatchCabinet = !updated.lockerMAC.isEmpty
+
         persistUpdatedParcel(updated)
+    }
+
+    func persistManualCabinetSelection(_ cabinet: YixiaojiCabinet) {
+        guard let current = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
+              current.isPending
+        else {
+            return
+        }
+        var updated = current
+        updated.stationLabel = cabinet.name
+        updated.lockerMAC = cabinet.mac
+        updated.lockerSiteID = cabinet.id
+        persistUpdatedParcel(updated)
+    }
+
+    func reconcileResolvedCabinetName(
+        _ resolvedName: String,
+        expectedLabel: String,
+        expectedMAC: String,
+        expectedSiteID: String
+    ) {
+        let cleanResolved = resolvedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanResolved.isEmpty else { return }
+
+        if cleanResolved == expectedLabel.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard let persisted = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
+                  persisted.isPending,
+                  persisted.channel == .locker,
+                  persisted.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
+                  persisted.lockerSiteID == expectedSiteID,
+                  persisted.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) == cleanResolved
+            else {
+                isCabinetNameVerified = false
+                return
+            }
+            parcel = persisted
+            isCabinetNameVerified = true
+            return
+        }
+
+        guard let updated = try? dependencies.parcelStore.reconcileStationLabel(
+            id: parcel.id,
+            expectedStationLabel: expectedLabel,
+            expectedLockerMAC: expectedMAC,
+            expectedLockerSiteID: expectedSiteID,
+            resolvedLabel: cleanResolved
+        ) else {
+            isCabinetNameVerified = false
+            return
+        }
+
+        parcel = updated
+        selectedCabinetName = updated.stationLabel
+        isCabinetNameVerified = true
+        onParcelUpdated(updated)
     }
 
     func persistUpdatedParcel(_ updated: Parcel) {
