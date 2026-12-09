@@ -87,6 +87,11 @@ final class QuickAddViewController: UIViewController {
         syncModalPresentationLock()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        inputCell?.ensurePasteControlLayout()
+    }
+
     override func paste(itemProviders: [NSItemProvider]) {
         guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             return
@@ -233,6 +238,7 @@ private extension QuickAddViewController {
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .systemGroupedBackground
         collectionView.keyboardDismissMode = .interactive
+        collectionView.selfSizingInvalidation = .enabledIncludingConstraints
         collectionView.delegate = self
 
         view.addSubview(collectionView)
@@ -257,6 +263,9 @@ private extension QuickAddViewController {
                 },
                 onClear: { [weak self] in
                     self?.updateInputText("", syncInputCell: true)
+                },
+                onPasteLayoutChange: { [weak self] in
+                    self?.refreshInputCellSizingIfNeeded()
                 }
             )
         }
@@ -528,6 +537,13 @@ private extension QuickAddViewController {
         let locked = hasUnsavedDrafts
         isModalInPresentation = locked
         navigationController?.isModalInPresentation = locked
+    }
+
+    func refreshInputCellSizingIfNeeded() {
+        guard viewIfLoaded?.window != nil else { return }
+        UIView.performWithoutAnimation {
+            collectionView.performBatchUpdates(nil)
+        }
     }
 
     @objc func handleAddTapped() {

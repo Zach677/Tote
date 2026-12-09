@@ -217,4 +217,140 @@ struct QuickAddViewControllerTests {
         #expect(controller.duplicateCount == 0)
         #expect(controller.addableDrafts.count == 1)
     }
+
+    @Test
+    func pasteControlRecoversVisibleSizeInPresentedSheetWithEarlyInput() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let savedPasteboardItems = UIPasteboard.general.items
+        defer { UIPasteboard.general.items = savedPasteboardItems }
+        UIPasteboard.general.items = []
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            window.isHidden = true
+        }
+
+        let controller = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        let navigation = UINavigationController(rootViewController: controller)
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        root.present(navigation, animated: true)
+
+        try await Task.sleep(for: .milliseconds(50))
+        controller.updateInputText("12-3-4567", syncInputCell: true)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        var resolvedControl: UIPasteControl?
+        while ContinuousClock.now < deadline {
+            if let pasteControl = findPasteControl(in: navigation.view),
+               pasteControl.intrinsicContentSize.width > 0,
+               pasteControl.intrinsicContentSize.height > 0,
+               abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5,
+               abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5,
+               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 }) {
+                resolvedControl = pasteControl
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let pasteControl = try #require(resolvedControl ?? findPasteControl(in: navigation.view))
+        let topBar = try #require(pasteControl.superview)
+
+        #expect(pasteControl.target === controller)
+        #expect(pasteControl.frame.width >= 44)
+        #expect(pasteControl.frame.height >= 34)
+        #expect(pasteControl.intrinsicContentSize.width > 0)
+        #expect(abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5)
+        #expect(abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5)
+        #expect(topBar.frame.height >= pasteControl.frame.height - 0.5)
+        #expect(pasteControl.subviews.allSatisfy { $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+    }
+
+    @Test
+    func pasteControlExpandsToIntrinsicSizeWhenSheetOpensEmpty() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let savedPasteboardItems = UIPasteboard.general.items
+        defer { UIPasteboard.general.items = savedPasteboardItems }
+        UIPasteboard.general.string = "12-3-4567"
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            window.isHidden = true
+        }
+
+        let controller = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        let navigation = UINavigationController(rootViewController: controller)
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+        root.present(navigation, animated: true)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        var resolvedControl: UIPasteControl?
+        while ContinuousClock.now < deadline {
+            if let pasteControl = findPasteControl(in: navigation.view),
+               pasteControl.intrinsicContentSize.width > 0,
+               pasteControl.intrinsicContentSize.height > 0,
+               abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5,
+               abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5,
+               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 }) {
+                resolvedControl = pasteControl
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let pasteControl = try #require(resolvedControl ?? findPasteControl(in: navigation.view))
+        let topBar = try #require(pasteControl.superview)
+
+        #expect(pasteControl.target === controller)
+        #expect(pasteControl.frame.width >= 44)
+        #expect(pasteControl.frame.height >= 34)
+        #expect(abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5)
+        #expect(abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5)
+        #expect(topBar.frame.height >= pasteControl.frame.height - 0.5)
+        #expect(pasteControl.subviews.allSatisfy { $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+    }
+
+    private func findPasteControl(in view: UIView) -> UIPasteControl? {
+        if let control = view as? UIPasteControl {
+            return control
+        }
+        for subview in view.subviews {
+            if let control = findPasteControl(in: subview) {
+                return control
+            }
+        }
+        return nil
+    }
 }
