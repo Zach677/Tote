@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="cubeBackClip">
+      <path d="M 456.83 212.28 C 488.83 195.88, 535.17 195.88, 567.17 212.28 L 772.83 317.72 C 804.83 334.12, 828.00 372.04, 828.00 408.00 L 828.00 608.00 C 828.00 643.96, 804.83 681.88, 772.83 698.28 L 567.17 803.72 C 535.17 820.12, 488.83 820.12, 456.83 803.72 L 251.17 698.28 C 219.17 681.88, 196.00 643.96, 196.00 608.00 L 196.00 408.00 C 196.00 372.04, 219.17 334.12, 251.17 317.72 Z"/>
+    </clipPath>
+    <clipPath id="tapeClip">
+      <path d="M 591.0 224.5 L 719.0 290.1 L 442.0 432.1 C 420.0 443.4, 406.0 462.0, 391.0 494.0 C 373.0 532.0, 347.0 554.0, 316.0 554.0 C 300.5 554.0, 292.0 544.5, 292.0 526.0 L 292.0 416.0 C 292.0 387.0, 306.0 369.5, 336.0 354.1 Z"/>
+    </clipPath>
+    <!-- Smooth silk-white base -->
+    <linearGradient id="gTapeWhite" x1="660" y1="248" x2="305" y2="548" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#FDFDFF"/>
+      <stop offset="78%" stop-color="#F2F4FC"/>
+      <stop offset="100%" stop-color="#ECEFF9"/>
+    </linearGradient>
+    <!-- Delicate pearlescent iridescence ONLY on the curved front bend & tip -->
+    <radialGradient id="gPearlBlue" cx="352" cy="468" r="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#AFC7FF" stop-opacity="0.76"/>
+      <stop offset="46%" stop-color="#D7E2FF" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gPearlPink" cx="404" cy="408" r="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7C8FB" stop-opacity="0.62"/>
+      <stop offset="52%" stop-color="#F5DDF9" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gPearlCyan" cx="326" cy="526" r="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8ECFF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g clip-path="url(#cubeBackClip)">
+    <path d="M 591.0 224.5 L 719.0 290.1 L 442.0 432.1 C 420.0 443.4, 406.0 462.0, 391.0 494.0 C 373.0 532.0, 347.0 554.0, 316.0 554.0 C 300.5 554.0, 292.0 544.5, 292.0 526.0 L 292.0 416.0 C 292.0 387.0, 306.0 369.5, 336.0 354.1 Z" fill="url(#gTapeWhite)"/>
+    <g clip-path="url(#tapeClip)">
+      <ellipse cx="352" cy="468" rx="126" ry="118" fill="url(#gPearlBlue)"/>
+      <ellipse cx="404" cy="408" rx="108" ry="96" fill="url(#gPearlPink)"/>
+      <ellipse cx="326" cy="526" rx="76" ry="70" fill="url(#gPearlCyan)"/>
+    </g>
+  </g>
+</svg>

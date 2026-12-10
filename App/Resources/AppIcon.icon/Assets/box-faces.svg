@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="cubeClip">
+      <path d="M 456.83 212.28 C 488.83 195.88, 535.17 195.88, 567.17 212.28 L 772.83 317.72 C 804.83 334.12, 828.00 372.04, 828.00 408.00 L 828.00 608.00 C 828.00 643.96, 804.83 681.88, 772.83 698.28 L 567.17 803.72 C 535.17 820.12, 488.83 820.12, 456.83 803.72 L 251.17 698.28 C 219.17 681.88, 196.00 643.96, 196.00 608.00 L 196.00 408.00 C 196.00 372.04, 219.17 334.12, 251.17 317.72 Z"/>
+    </clipPath>
+    <!-- Top face: warm sunlit golden kraft, slightly brighter near top & front corner -->
+    <linearGradient id="gTop" x1="250" y1="210" x2="790" y2="475" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFCA68"/>
+      <stop offset="52%" stop-color="#FEBD4E"/>
+      <stop offset="100%" stop-color="#F8A834"/>
+    </linearGradient>
+    <!-- Left face: warm honey kraft, subtly brighter along upper ridge & deepening softly downward -->
+    <linearGradient id="gLeft" x1="230" y1="360" x2="480" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFA936"/>
+      <stop offset="48%" stop-color="#F79721"/>
+      <stop offset="100%" stop-color="#EB8412"/>
+    </linearGradient>
+    <!-- Right face: rich sculptural caramel kraft for strong 3D legibility -->
+    <linearGradient id="gRight" x1="512" y1="430" x2="820" y2="750" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D16509"/>
+      <stop offset="52%" stop-color="#C05705"/>
+      <stop offset="100%" stop-color="#AB4702"/>
+    </linearGradient>
+    <!-- Soft radial warm catch-light right around the front-top rounded vertex C (no hard lines!) -->
+    <radialGradient id="gCenterGlow" cx="512" cy="508" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD88A" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#FFC561" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFA633" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g clip-path="url(#cubeClip)">
+    <!-- Solid kraft base eliminates any antialias hairline between polygons -->
+    <rect x="0" y="0" width="1024" height="1024" fill="#F2911C"/>
+
+    <!-- Top diamond face -->
+    <polygon points="512,160 852,334 512,510 172,334" fill="url(#gTop)"/>
+    <!-- Front-left vertical face -->
+    <polygon points="172,334 514,508 514,852 172,682" fill="url(#gLeft)"/>
+    <!-- Front-right vertical face -->
+    <polygon points="852,334 512,508 512,852 852,682" fill="url(#gRight)"/>
+
+    <!-- Silky warm catch-light softening the center Y junction -->
+    <circle cx="512" cy="508" r="145" fill="url(#gCenterGlow)"/>
+  </g>
+</svg>
