@@ -33,11 +33,14 @@ final class FeedbackViewController: UIViewController {
     private var imageLoadTask: Task<Void, Never>?
     private var lastMessageEditable = true
 
+    var hasUnsavedDraft: Bool {
+        !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selectedImages.isEmpty
+    }
+
     var canSend: Bool {
-        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !isSending
+        !isSending
             && messageText.count <= FeedbackConfig.maximumMessageLength
-            && (!trimmed.isEmpty || !selectedImages.isEmpty)
+            && hasUnsavedDraft
     }
 
     init(dependencies: AppDependencies) {
@@ -57,11 +60,17 @@ final class FeedbackViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = TotePalette.paper
         configureNavigationBar()
         configureCollectionView()
         configureDataSource()
         applySnapshot(animatingDifferences: false)
+        updateNavigationItems()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.presentationController?.delegate = self
         updateNavigationItems()
     }
 
@@ -141,30 +150,56 @@ private extension FeedbackViewController {
     func configureNavigationBar() {
         title = String(localized: "Send Feedback")
         navigationItem.largeTitleDisplayMode = .never
+        TotePalette.applyPaperNavigationBar(to: navigationController?.navigationBar)
 
         cancelButton = UIBarButtonItem(
-            systemItem: .cancel,
+            title: String(localized: "Cancel"),
             primaryAction: UIAction { [weak self] _ in
-                self?.dismiss(animated: true)
+                self?.handleCancelTapped()
             }
         )
         navigationItem.leftBarButtonItem = cancelButton
 
-        sendButton = UIBarButtonItem(
+        sendButton = UIBarButtonItem.makePrimaryCapsuleItem(
             title: String(localized: "Send"),
-            primaryAction: UIAction { [weak self] _ in
-                self?.startSendTask()
+            isEnabled: canSend
+        ) { [weak self] in
+            self?.startSendTask()
+        }
+        navigationItem.rightBarButtonItem = sendButton
+    }
+
+    func handleCancelTapped() {
+        if hasUnsavedDraft {
+            presentDiscardDraftConfirmation()
+        } else {
+            dismiss(animated: true)
+        }
+    }
+
+    func presentDiscardDraftConfirmation() {
+        guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
+        let alert = UIAlertController(
+            title: String(localized: "Discard Draft?"),
+            message: nil,
+            preferredStyle: .actionSheet
+        )
+        alert.addAction(
+            UIAlertAction(title: String(localized: "Discard"), style: .destructive) { [weak self] _ in
+                self?.dismiss(animated: true)
             }
         )
-        sendButton.style = .prominent
-        sendButton.applyProminentTitleContrast()
-        navigationItem.rightBarButtonItem = sendButton
+        alert.addAction(UIAlertAction(title: String(localized: "Keep Editing"), style: .cancel))
+        alert.popoverPresentationController?.barButtonItem = cancelButton
+        present(alert, animated: true)
     }
 
     func configureCollectionView() {
         let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
             let section = self?.dataSource?.sectionIdentifier(for: sectionIndex)
-            var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
+            var config = UICollectionLayoutListConfiguration(appearance: .plain)
+            config.backgroundColor = TotePalette.paper
+            config.showsSeparators = false
             config.headerMode = .none
             config.footerMode = section == .screenshots ? .supplementary : .none
             return NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
@@ -172,7 +207,7 @@ private extension FeedbackViewController {
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.backgroundColor = .systemGroupedBackground
+        collectionView.backgroundColor = TotePalette.paper
         collectionView.keyboardDismissMode = .interactive
         collectionView.delegate = self
 
@@ -207,41 +242,38 @@ private extension FeedbackViewController {
             }
         }
 
-        let addScreenshotsRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, Void> { [weak self] cell, _, _ in
+        let addScreenshotsRegistration = UICollectionView.CellRegistration<SettingsHairlineRowCell, Void> { [weak self] cell, _, _ in
             guard let self else { return }
             let enabled = !isSending && selectedImages.count < FeedbackConfig.maximumImages
-            var content = UIListContentConfiguration.cell()
-            content.image = UIImage(systemName: "photo.on.rectangle")
-            content.imageProperties.tintColor = enabled ? .tintColor : .tertiaryLabel
-            content.text = String(localized: "Add Screenshots")
-            content.textProperties.font = .preferredFont(forTextStyle: .body)
-            content.textProperties.color = enabled ? .tintColor : .tertiaryLabel
-            content.textProperties.adjustsFontForContentSizeCategory = true
-            cell.contentConfiguration = content
-            cell.accessories = []
+            cell.configure(
+                title: String(localized: "Add Screenshots"),
+                titleColor: enabled ? TotePalette.inkPrimary : TotePalette.inkMuted,
+                accessory: .chevron,
+                isLast: true
+            )
         }
 
         let errorRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { cell, _, message in
             var content = UIListContentConfiguration.cell()
             content.text = message
             content.textProperties.font = .preferredFont(forTextStyle: .footnote)
-            content.textProperties.color = .systemRed
+            content.textProperties.color = TotePalette.semanticDanger
             content.textProperties.adjustsFontForContentSizeCategory = true
             content.textProperties.numberOfLines = 0
+            content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
             cell.contentConfiguration = content
+            cell.backgroundConfiguration = .clear()
             cell.accessories = []
         }
 
-        let screenshotsFooterRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+        let screenshotsFooterRegistration = UICollectionView.SupplementaryRegistration<SettingsGroupFooterView>(
             elementKind: UICollectionView.elementKindSectionFooter
-        ) { footerCell, _, _ in
-            var config = UIListContentConfiguration.footer()
-            config.textProperties.font = .preferredFont(forTextStyle: .footnote)
-            config.textProperties.color = .secondaryLabel
-            config.text = String(
-                localized: "Up to 4 screenshots. App version and device model are sent along. Hide visible pickup codes or phone numbers in text and screenshots before sending."
+        ) { footerView, _, _ in
+            footerView.configure(
+                text: String(
+                    localized: "Up to 4 screenshots. App version and device model are sent along. Hide visible pickup codes or phone numbers in text and screenshots before sending."
+                )
             )
-            footerCell.contentConfiguration = config
         }
 
         dataSource = UICollectionViewDiffableDataSource<FeedbackSection, FeedbackItem>(
@@ -307,16 +339,18 @@ private extension FeedbackViewController {
     }
 
     func updateNavigationItems() {
-        isModalInPresentation = isSending
-        navigationController?.isModalInPresentation = isSending
+        let locked = isSending || hasUnsavedDraft
+        isModalInPresentation = locked
+        navigationController?.isModalInPresentation = locked
         cancelButton?.isEnabled = !isSending
 
         if isSending {
             let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.color = TotePalette.inkSecondary
             spinner.startAnimating()
             navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
         } else {
-            sendButton?.isEnabled = canSend
+            sendButton?.updatePrimaryCapsule(title: String(localized: "Send"), isEnabled: canSend)
             navigationItem.rightBarButtonItem = sendButton
         }
     }
@@ -385,6 +419,13 @@ extension FeedbackViewController: UICollectionViewDelegate {
     }
 }
 
+extension FeedbackViewController: UIAdaptivePresentationControllerDelegate {
+    func presentationControllerDidAttemptToDismiss(_: UIPresentationController) {
+        guard !isSending, hasUnsavedDraft else { return }
+        presentDiscardDraftConfirmation()
+    }
+}
+
 extension FeedbackViewController: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
@@ -411,6 +452,7 @@ extension FeedbackViewController: PHPickerViewControllerDelegate {
 private final class FeedbackMessageCell: UICollectionViewListCell {
     private let textView = UITextView()
     private let placeholderLabel = UILabel()
+    private let bottomHairline = HairlineView()
     private var onTextChange: (String) -> Void = { _ in }
 
     override init(frame: CGRect) {
@@ -437,12 +479,15 @@ private final class FeedbackMessageCell: UICollectionViewListCell {
     }
 
     private func configureLayout() {
+        backgroundConfiguration = .clear()
+        contentView.backgroundColor = TotePalette.paper
+
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.isScrollEnabled = false
         textView.backgroundColor = .clear
         textView.font = .preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
-        textView.textColor = .label
+        textView.textColor = TotePalette.inkPrimary
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
         textView.textContainer.lineFragmentPadding = 0
         textView.accessibilityLabel = String(localized: "Feedback")
@@ -452,26 +497,31 @@ private final class FeedbackMessageCell: UICollectionViewListCell {
         placeholderLabel.text = String(localized: "What happened, or what would you like to see?")
         placeholderLabel.font = .preferredFont(forTextStyle: .body)
         placeholderLabel.adjustsFontForContentSizeCategory = true
-        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.textColor = TotePalette.inkMuted
         placeholderLabel.numberOfLines = 0
         placeholderLabel.isUserInteractionEnabled = false
 
         contentView.addSubview(textView)
         contentView.addSubview(placeholderLabel)
+        contentView.addSubview(bottomHairline)
 
         let minHeight = textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 132)
         minHeight.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            textView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            textView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            textView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            textView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            textView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            textView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            textView.bottomAnchor.constraint(equalTo: bottomHairline.topAnchor, constant: -4),
             minHeight,
 
             placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor, constant: 12),
             placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
             placeholderLabel.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
+
+            bottomHairline.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            bottomHairline.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            bottomHairline.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }
 }
@@ -558,6 +608,7 @@ private final class FeedbackScreenshotsCell: UICollectionViewListCell {
     }
 
     private func configureLayout() {
+        backgroundConfiguration = .clear()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceHorizontal = false
@@ -571,10 +622,10 @@ private final class FeedbackScreenshotsCell: UICollectionViewListCell {
         scrollView.addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
             scrollView.heightAnchor.constraint(equalToConstant: 76),
 
             stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),

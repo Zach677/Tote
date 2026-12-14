@@ -9,19 +9,37 @@ final class DashboardViewController: UIViewController {
 
     let dependencies: AppDependencies
     var onOpenLocker: ((Parcel) -> Void)?
+    var onOpenDetailSheet: ((Parcel) -> Void)?
 
     var selectedSegment: Segment = .pending
     private(set) var parcels: [Parcel] = []
     private(set) var groups = DashboardGroups()
     var parcelsByID: [Parcel.ID: Parcel] = [:]
     var lastPresentedLockerParcel: Parcel?
+    var lastPresentedDetailParcel: Parcel?
     private(set) var pendingLoadErrorTitle: String?
     var syncTask: Task<Void, Never>?
 
+    let headerTitleLabel = UILabel()
+    let headerCountLabel = UILabel()
+    let titleCountView = UIStackView()
     let segmentedControl = UISegmentedControl(items: [
         String(localized: "Pending"),
         String(localized: "Picked Up"),
     ])
+    var settingsBarButtonItem: UIBarButtonItem!
+    var segmentBarButtonItem: UIBarButtonItem!
+    let inlineSegmentContainer = UIView()
+    var inlineSegmentHeightConstraint: NSLayoutConstraint!
+    var isUsingInlineSegment = false
+
+    let floatingDock = PassThroughView()
+    let pastePhotoPillButton = UIButton(type: .system)
+    let pastePhotoGlassView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    let addFloatingButton = UIButton(type: .system)
+    var toastBottomToDockConstraint: NSLayoutConstraint!
+    var toastBottomToSafeAreaConstraint: NSLayoutConstraint!
+
     let copyToastView = CopyToastView()
     let refreshControl = UIRefreshControl()
     private(set) var collectionView: UICollectionView!
@@ -43,13 +61,23 @@ final class DashboardViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = TotePalette.paper
         configureNavigationBar()
         configureCollectionView()
+        configureFloatingDock()
         configureHierarchy()
         configureDataSource()
         observeExternalParcelUpdates()
+        updateHeaderTitleAndCount()
+        updateDockAndInsetState()
+        updateAdaptiveNavigationLayout()
         reloadParcels(animatingDifferences: false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateAdaptiveNavigationLayout()
+        updateDockPillTitleForWidth()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -87,6 +115,7 @@ final class DashboardViewController: UIViewController {
         parcels = loaded
         groups = DashboardGroups(parcels: loaded)
         parcelsByID = Dictionary(loaded.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        updateHeaderTitleAndCount()
         applySnapshot(
             animatingDifferences: animatingDifferences,
             scrollToParcelID: scrollToParcelID
@@ -95,5 +124,12 @@ final class DashboardViewController: UIViewController {
 
     func setCollectionView(_ collectionView: UICollectionView) {
         self.collectionView = collectionView
+    }
+}
+
+final class PassThroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
     }
 }

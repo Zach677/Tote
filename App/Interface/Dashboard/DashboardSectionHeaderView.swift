@@ -1,9 +1,11 @@
 import UIKit
 
 final class DashboardSectionHeaderView: UICollectionReusableView {
-    private let iconImageView = UIImageView()
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
+    private let hairlineView = HairlineView()
+    private var topSpacingConstraint: NSLayoutConstraint?
+
     private(set) var displayedCount = 0
 
     override init(frame: CGRect) {
@@ -16,62 +18,57 @@ final class DashboardSectionHeaderView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(
-        symbolName: String,
-        symbolTintColor: UIColor,
-        title: String,
-        titleColor: UIColor,
-        count: Int
-    ) {
-        let symbolConfig = UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium)
-        iconImageView.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)
-        iconImageView.tintColor = symbolTintColor
-
-        titleLabel.text = title
-        titleLabel.textColor = titleColor
-
+    func configure(title: String, count: Int, isFirstSection: Bool) {
+        titleLabel.attributedText = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: ParcelTypography.sectionHeaderTitleFont,
+                .foregroundColor: TotePalette.inkMuted,
+                .kern: 0.3,
+            ]
+        )
         displayedCount = count
         countLabel.text = "\(count)"
+        topSpacingConstraint?.constant = isFirstSection ? 8 : 22
     }
 }
 
 private extension DashboardSectionHeaderView {
     func configureLayout() {
-        iconImageView.translatesAutoresizingMaskIntoConstraints = false
-        iconImageView.contentMode = .scaleAspectFit
-        iconImageView.adjustsImageSizeForAccessibilityContentSizeCategory = true
-        iconImageView.setContentHuggingPriority(.required, for: .horizontal)
-        iconImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        backgroundColor = TotePalette.paper
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .systemFont(ofSize: 15, weight: .semibold)
-        )
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.numberOfLines = 0
 
         countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
-        )
+        countLabel.font = ParcelTypography.sectionHeaderCountFont
         countLabel.adjustsFontForContentSizeCategory = true
-        countLabel.textColor = .secondaryLabel
+        countLabel.textColor = TotePalette.inkMuted
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let stackView = UIStackView(arrangedSubviews: [iconImageView, titleLabel, countLabel])
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-        stackView.axis = .horizontal
-        stackView.alignment = .firstBaseline
-        stackView.spacing = 6
+        let rowStack = UIStackView(arrangedSubviews: [titleLabel, countLabel])
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.axis = .horizontal
+        rowStack.alignment = .firstBaseline
+        rowStack.spacing = 8
 
-        addSubview(stackView)
+        addSubview(rowStack)
+        addSubview(hairlineView)
+
+        let topConstraint = rowStack.topAnchor.constraint(equalTo: topAnchor, constant: 22)
+        topSpacingConstraint = topConstraint
 
         NSLayoutConstraint.activate([
-            stackView.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-            stackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            topConstraint,
+            rowStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            rowStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            rowStack.bottomAnchor.constraint(equalTo: hairlineView.topAnchor, constant: -7),
+
+            hairlineView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            hairlineView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            hairlineView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 }

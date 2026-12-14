@@ -6,6 +6,10 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
     case importClipboard
     case importSMS
 
+    static var secondaryShortcuts: [PresetShortcut] {
+        [.captureScreen, .importScreenshot, .importClipboard]
+    }
+
     var iCloudURL: URL {
         switch self {
         case .captureScreen:
@@ -22,39 +26,26 @@ nonisolated enum PresetShortcut: String, CaseIterable, Hashable, Sendable {
     var title: String {
         switch self {
         case .captureScreen:
-            String(localized: "Capture Current Screen")
+            String(localized: "Scan Screenshot")
         case .importScreenshot:
-            String(localized: "Import from Screenshot")
+            String(localized: "Import Photo")
         case .importClipboard:
-            String(localized: "Import from Clipboard")
+            String(localized: "Import Clipboard")
         case .importSMS:
-            String(localized: "Import from SMS")
+            String(localized: "Import SMS Shortcut")
         }
     }
 
     var subtitle: String {
         switch self {
         case .captureScreen:
-            String(localized: "Bind to Action Button or Back Tap for 1-tap OCR")
+            String(localized: "Assign to Action Button or Back Tap")
         case .importScreenshot:
-            String(localized: "Add from Share Sheet or pick a photo")
+            String(localized: "Run from Share Sheet or Photos")
         case .importClipboard:
-            String(localized: "Parse copied pickup codes in one tap")
+            String(localized: "Extract codes from copied SMS")
         case .importSMS:
             String(localized: "Use with a Message automation to save pickup SMS silently")
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .captureScreen:
-            "camera.viewfinder"
-        case .importScreenshot:
-            "photo.on.rectangle"
-        case .importClipboard:
-            "doc.on.clipboard"
-        case .importSMS:
-            "message.badge.filled.fill"
         }
     }
 }

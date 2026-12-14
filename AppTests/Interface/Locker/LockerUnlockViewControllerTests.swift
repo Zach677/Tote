@@ -594,4 +594,53 @@ struct LockerUnlockViewControllerTests {
             ]
         )
     }
+
+    @Test
+    func editingCodeOrRouteCancelsInFlightLookupAndCleansStaleLockerTarget() async throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
+        defer { env.cleanup() }
+
+        let parcel = try #require(
+            try env.store.syncSyncedParcels([
+                ParsedParcelDraft(
+                    pickupCode: "884210",
+                    channel: .locker,
+                    stationLabel: "Sample Locker A1",
+                    lockerMAC: "MAC-A1",
+                    lockerSiteID: "42"
+                ),
+            ]).added.first
+        )
+
+        env.yixiaoji.searchDelay = .milliseconds(60)
+        env.yixiaoji.searchResultsByKeyword["884210"] = [
+            YixiaojiRemoteParcel(pickupCode: "884210", cabinetName: "Sample Locker A1", cabinetMAC: "MAC-A1", siteID: "42"),
+        ]
+
+        let controller = LockerUnlockViewController(parcel: parcel, dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+
+        let inFlight = Task { await controller.performInitialLookup() }
+        try await Task.sleep(for: .milliseconds(10))
+
+        // Change direction to .outbound while lookup is in flight -> cleans target and exits Yixiaoji route.
+        let editedDraft = ParsedParcelDraft(
+            id: parcel.id,
+            direction: .outbound,
+            pickupCode: "TH-9048",
+            channel: .station,
+            stationLabel: "Maple Rd Return Point"
+        )
+        let staysInSmartLocker = controller.applyEditedDraft(editedDraft)
+        await inFlight.value
+
+        #expect(!staysInSmartLocker)
+        let persisted = try #require(try env.store.load().first { $0.id == parcel.id })
+        #expect(persisted.direction == .outbound)
+        #expect(persisted.channel == .station)
+        #expect(persisted.source == .manual)
+        #expect(persisted.lockerMAC.isEmpty)
+        #expect(persisted.lockerSiteID.isEmpty)
+    }
 }

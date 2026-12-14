@@ -158,12 +158,40 @@ final class FakeYixiaojiService: YixiaojiServicing {
     }
 }
 
+final class FakeImageTextRecognizer: ImageTextRecognizing, @unchecked Sendable {
+    var delay: Duration?
+    var results: [String] = []
+    private let lock = NSLock()
+    private var callIndex = 0
+    private(set) var callCount = 0
+
+    func recognizeText(from _: Data) async throws -> String {
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
+        try Task.checkCancellation()
+        return nextResult()
+    }
+
+    private func nextResult() -> String {
+        lock.withLock {
+            callCount += 1
+            let index = callIndex
+            callIndex += 1
+            guard results.indices.contains(index) else { return "" }
+            return results[index]
+        }
+    }
+}
+
 struct TestEnvironment {
     let dependencies: AppDependencies
     let clipboard: FakeClipboardService
     let launcher: FakeExternalLauncher
     let yixiaoji: FakeYixiaojiService
     let feedback: FakeFeedbackService
+    let preferences: InMemoryAppPreferences
+    let imageRecognizer: FakeImageTextRecognizer
     let notificationCenter: NotificationCenter
     let store: ParcelStore
     let directoryURL: URL
@@ -174,11 +202,17 @@ struct TestEnvironment {
     ) {
         let directoryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ToteAppTests-\(UUID().uuidString)", isDirectory: true)
-        let store = ParcelStore(directoryURL: directoryURL, now: now)
+        let preferences = InMemoryAppPreferences()
+        let store = ParcelStore(
+            directoryURL: directoryURL,
+            retentionDaysProvider: preferences.retentionDaysProvider,
+            now: now
+        )
         let clipboard = FakeClipboardService()
         let launcher = FakeExternalLauncher()
         let yixiaoji = FakeYixiaojiService(session: yixiaojiSession)
         let feedback = FakeFeedbackService()
+        let imageRecognizer = FakeImageTextRecognizer()
         let notificationCenter = NotificationCenter()
 
         self.directoryURL = directoryURL
@@ -187,6 +221,8 @@ struct TestEnvironment {
         self.launcher = launcher
         self.yixiaoji = yixiaoji
         self.feedback = feedback
+        self.preferences = preferences
+        self.imageRecognizer = imageRecognizer
         self.notificationCenter = notificationCenter
         dependencies = AppDependencies(
             parcelStore: store,
@@ -194,7 +230,10 @@ struct TestEnvironment {
             launcher: launcher,
             yixiaoji: yixiaoji,
             feedback: feedback,
-            notificationCenter: notificationCenter
+            preferences: preferences,
+            imageRecognizer: imageRecognizer,
+            notificationCenter: notificationCenter,
+            now: now
         )
     }
 

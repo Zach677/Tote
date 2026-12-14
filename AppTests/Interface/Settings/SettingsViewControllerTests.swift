@@ -71,12 +71,64 @@ struct SettingsViewControllerTests {
         controller.loadViewIfNeeded()
 
         let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first
-        #expect(collectionView?.numberOfSections == 3)
-        #expect(collectionView?.numberOfItems(inSection: 2) == 1)
+        #expect(collectionView?.numberOfSections == 4)
+        #expect(collectionView?.numberOfItems(inSection: 3) == 2)
 
         // Calling presentFeedback without a window safely no-ops without crashing.
         controller.presentFeedback()
         #expect(controller.presentedViewController == nil)
+    }
+
+    @Test
+    func autoImportGuideSampleRunIsStrictlyInMemoryAndLeavesStoreEmpty() throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let guide = AutoImportGuideViewController(dependencies: env.dependencies)
+        guide.loadViewIfNeeded()
+
+        let outcome = guide.runSampleSMSInMemory()
+        #expect(outcome.sample1MatchedCode == "3-2-1048")
+        #expect(outcome.sample1MatchedStation == "星河路菜鸟驿站")
+        #expect(outcome.sample2Ignored)
+        #expect(try env.store.load().isEmpty)
+
+        guide.openImportSMSShortcut()
+        #expect(env.launcher.openedURLs == [PresetShortcut.importSMS.iCloudURL])
+        #expect(env.preferences.hasOpenedShortcutImport)
+    }
+
+    @Test
+    func retentionPolicySwitchSilentWhenZeroPrunedAndPrunesOnCommit() throws {
+        let day: TimeInterval = 86400
+        let nowDate = Date(timeIntervalSince1970: 1_720_000_000)
+        let oldDate = nowDate.addingTimeInterval(-15 * day)
+
+        let env = TestEnvironment(now: { nowDate })
+        defer { env.cleanup() }
+
+        let seedStore = ParcelStore(directoryURL: env.directoryURL, retentionDaysProvider: { nil }, now: { oldDate })
+        let added = try seedStore.add([ParsedParcelDraft(pickupCode: "3-2-1048", channel: .station)], source: .pasted)
+        let id = try #require(added.added.first?.id)
+        _ = try seedStore.markPickedUp(id: id)
+
+        let controller = SettingsViewController(dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+
+        // Extending from 30d to 90d prunes 0 -> commits silently.
+        controller.selectRetentionPolicy(.ninetyDays)
+        #expect(env.preferences.pickedUpRetentionPolicy == .ninetyDays)
+        #expect(try env.store.load().count == 1)
+
+        // Shortening to 7d would prune 1 -> without window does not silently prune.
+        controller.selectRetentionPolicy(.sevenDays)
+        #expect(env.preferences.pickedUpRetentionPolicy == .ninetyDays)
+        #expect(try env.store.load().count == 1)
+
+        // Confirming commits and prunes immediately.
+        controller.commitRetentionPolicyChange(.sevenDays)
+        #expect(env.preferences.pickedUpRetentionPolicy == .sevenDays)
+        #expect(try env.store.load().isEmpty)
     }
 
     @Test

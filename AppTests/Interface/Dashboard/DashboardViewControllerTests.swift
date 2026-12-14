@@ -6,21 +6,24 @@ import UIKit
 
 struct DashboardViewControllerTests {
     @Test
-    func emptyPendingStillShowsDuoduoActionAboveEmptyState() {
+    func emptyPendingHidesQuickLinksByDefaultAndShowsStripOnlyWhenEnabled() {
         let env = TestEnvironment()
         defer { env.cleanup() }
 
         let controller = DashboardViewController(dependencies: env.dependencies)
         controller.loadViewIfNeeded()
 
-        let snapshot = controller.dataSource.snapshot()
-        #expect(snapshot.sectionIdentifiers == [.duoduoAction, .empty])
-        #expect(snapshot.itemIdentifiers(inSection: .duoduoAction) == [.duoduoAction])
-        #expect(snapshot.itemIdentifiers(inSection: .empty) == [.empty(isPending: true)])
+        #expect(controller.dataSource.snapshot().sectionIdentifiers == [.empty])
+        #expect(controller.dataSource.snapshot().itemIdentifiers(inSection: .empty) == [.empty(isPending: true)])
+
+        env.preferences.homeQuickLinks = [.duoduo, .cainiao]
+        env.notificationCenter.post(name: .totePreferencesDidChange, object: nil)
+
+        #expect(controller.dataSource.snapshot().sectionIdentifiers == [.shortcutsStrip, .empty])
     }
 
     @Test
-    func pendingOrdersDuoduoActionThenNonEmptyChannelsThenAwaitingCode() throws {
+    func pendingOrdersNaturalStationsThenChannelsThenOutboundThenAwaitingCode() throws {
         let env = TestEnvironment()
         defer { env.cleanup() }
 
@@ -30,6 +33,7 @@ struct DashboardViewControllerTests {
                 ParsedParcelDraft(pickupCode: "12-3-0000", channel: .station, stationLabel: "North Pickup Point"),
                 ParsedParcelDraft(trackingNumber: "YT0000000000000", channel: .other, note: "Demo Item"),
                 ParsedParcelDraft(pickupCode: "A03-8821", channel: .locker, stationLabel: "Sample Locker A1"),
+                ParsedParcelDraft(direction: .outbound, pickupCode: "TH-9048", channel: .station, stationLabel: "Maple Rd Return Point"),
             ],
             source: .pasted
         )
@@ -39,53 +43,135 @@ struct DashboardViewControllerTests {
 
         let snapshot = controller.dataSource.snapshot()
         #expect(snapshot.sectionIdentifiers == [
-            .duoduoAction,
-            .channel(.station),
+            .stationGroup("North Pickup Point"),
             .channel(.locker),
             .channel(.jd),
+            .outbound,
             .awaitingCode,
         ])
+        #expect(controller.groups.pendingCount == 5)
     }
 
     @Test
-    func tappingRowsPerformsChannelAppropriateActions() throws {
-        let env = TestEnvironment()
+    func tappingRowsRoutesYixiaojiToLockerSheetOthersToGenericDetailAndTrackingOnlyToCopy() throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
         defer { env.cleanup() }
 
         let added = try env.store.add(
             [
                 ParsedParcelDraft(pickupCode: "12-3-0000", channel: .station, stationLabel: "North Pickup Point"),
-                ParsedParcelDraft(pickupCode: "A03-8821", channel: .locker, stationLabel: "Sample Locker A1"),
+                ParsedParcelDraft(pickupCode: "84920317", channel: .locker, stationLabel: "Sample Locker A1"),
+                ParsedParcelDraft(pickupCode: "61047782", channel: .locker, stationLabel: "梧桐街丰巢柜"),
+                ParsedParcelDraft(direction: .outbound, pickupCode: "TH-9048", channel: .station, stationLabel: "Maple Rd Return Point"),
                 ParsedParcelDraft(trackingNumber: "YT0000000000000", channel: .sfExpress, note: "Demo Item"),
             ],
             source: .pasted
         ).added
 
-        let stationParcel = try #require(added.first { $0.channel == .station })
-        let lockerParcel = try #require(added.first { $0.channel == .locker })
+        let stationParcel = try #require(added.first { $0.pickupCode == "12-3-0000" })
+        let yixiaojiParcel = try #require(added.first { $0.pickupCode == "84920317" })
+        let hiveBoxParcel = try #require(added.first { $0.pickupCode == "61047782" })
+        let outboundParcel = try #require(added.first { $0.pickupCode == "TH-9048" })
         let trackingOnlyParcel = try #require(added.first { $0.isTrackingOnly })
 
         let controller = DashboardViewController(dependencies: env.dependencies)
         var openedLockerParcels: [Parcel] = []
+        var openedDetailParcels: [Parcel] = []
         controller.onOpenLocker = { openedLockerParcels.append($0) }
+        controller.onOpenDetailSheet = { openedDetailParcels.append($0) }
         controller.loadViewIfNeeded()
 
         controller.handleSelection(of: .parcel(stationParcel.id), sourceView: controller.view)
-        #expect(env.clipboard.lastCopied == "12-3-0000")
-        #expect(controller.copyToastView.currentValue == "12-3-0000")
-        #expect(env.launcher.openedURLs.isEmpty)
+        controller.handleSelection(of: .parcel(hiveBoxParcel.id), sourceView: controller.view)
+        controller.handleSelection(of: .parcel(outboundParcel.id), sourceView: controller.view)
+        #expect(openedDetailParcels.map(\.id) == [stationParcel.id, hiveBoxParcel.id, outboundParcel.id])
 
-        controller.handleSelection(of: .parcel(lockerParcel.id), sourceView: controller.view)
-        #expect(openedLockerParcels.map(\.id) == [lockerParcel.id])
-        #expect(controller.lastPresentedLockerParcel?.id == lockerParcel.id)
+        controller.handleSelection(of: .parcel(yixiaojiParcel.id), sourceView: controller.view)
+        #expect(openedLockerParcels.map(\.id) == [yixiaojiParcel.id])
+        #expect(controller.lastPresentedLockerParcel?.id == yixiaojiParcel.id)
 
-        env.launcher.shouldSucceed = false
         controller.handleSelection(of: .parcel(trackingOnlyParcel.id), sourceView: controller.view)
         #expect(env.clipboard.lastCopied == "YT0000000000000")
-        #expect(env.launcher.openedURLs == [AppDependencies.duoduoStationURL])
+        #expect(env.launcher.openedURLs.isEmpty)
 
-        controller.handleSelection(of: .duoduoAction, sourceView: controller.view)
-        #expect(env.launcher.openedURLs.count == 2)
+        controller.openQuickLink(.duoduo)
+        controller.openQuickLink(.cainiao)
+        controller.openQuickLink(.sfExpress)
+        #expect(env.launcher.openedURLs == [
+            AppDependencies.duoduoStationURL,
+            AppDependencies.cainiaoStationURL,
+            AppDependencies.sfExpressURL,
+        ])
+    }
+
+    @Test
+    func undoToastRestoresMarkPickedUpRestoreAndDeleteWithoutDataLoss() throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let parcel = try #require(
+            try env.store.add(
+                [ParsedParcelDraft(pickupCode: "3-2-1048", channel: .station, stationLabel: "星河路菜鸟驿站")],
+                source: .pasted
+            ).added.first
+        )
+
+        let controller = DashboardViewController(dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+
+        // Mark picked up -> undo restores to pending
+        #expect(controller.markParcelPickedUp(id: parcel.id))
+        #expect(controller.groups.pendingCount == 0)
+        #expect(controller.copyToastView.isUndoVisible)
+        controller.copyToastView.triggerUndo()
+        #expect(controller.groups.pendingCount == 1)
+        #expect(controller.groups.pickedUp.isEmpty)
+
+        // Pick up again, restore, then undo restore -> returns to pickedUp
+        #expect(controller.markParcelPickedUp(id: parcel.id))
+        let pickedDate = try #require(controller.parcelsByID[parcel.id]?.pickedUpAt)
+        #expect(controller.restoreParcel(id: parcel.id))
+        #expect(controller.groups.pendingCount == 1)
+        controller.copyToastView.triggerUndo()
+        #expect(controller.groups.pickedUp.count == 1)
+        #expect(controller.parcelsByID[parcel.id]?.pickedUpAt == pickedDate)
+
+        // Delete -> undo restores exact parcel
+        #expect(controller.deleteParcel(id: parcel.id))
+        #expect(controller.parcels.isEmpty)
+        controller.copyToastView.triggerUndo()
+        #expect(controller.parcels.count == 1)
+        #expect(controller.parcels[0].id == parcel.id)
+    }
+
+    @Test
+    func contextMenuCategorySwitchClearsSyncedLockerTargetViaCore() throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let synced = try #require(
+            try env.store.syncSyncedParcels([
+                ParsedParcelDraft(
+                    pickupCode: "84920317",
+                    channel: .locker,
+                    stationLabel: "Sample Locker A1",
+                    lockerMAC: "MAC-A1",
+                    lockerSiteID: "42"
+                ),
+            ]).added.first
+        )
+
+        let controller = DashboardViewController(dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+
+        #expect(controller.updateParcelCategory(id: synced.id, direction: .outbound, channel: .station))
+        let persisted = try #require(try env.store.load().first { $0.id == synced.id })
+        #expect(persisted.direction == .outbound)
+        #expect(persisted.channel == .station)
+        #expect(persisted.source == .manual)
+        #expect(persisted.lockerMAC.isEmpty)
+        #expect(persisted.lockerSiteID.isEmpty)
     }
 
     @Test

@@ -48,7 +48,7 @@ struct QuickAddViewControllerTests {
         """
         controller.updateInputText(input)
 
-        #expect(controller.currentSections() == [.input, .results])
+        #expect(controller.currentSections() == [.input, .results, .manualEntry])
         #expect(controller.classifiedDrafts.count == 2)
         #expect(controller.duplicateCount == 1)
         #expect(controller.addableDrafts.count == 1)
@@ -262,7 +262,8 @@ struct QuickAddViewControllerTests {
                pasteControl.intrinsicContentSize.height > 0,
                abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5,
                abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5,
-               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 }) {
+               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+            {
                 resolvedControl = pasteControl
                 break
             }
@@ -280,6 +281,50 @@ struct QuickAddViewControllerTests {
         #expect(abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5)
         #expect(topBar.frame.height >= pasteControl.frame.height - 0.5)
         #expect(pasteControl.subviews.allSatisfy { $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+    }
+
+    @Test
+    func pasteControlDoesNotCollapseOnNarrow375ptSheetWithPickPhotoPill() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            window.isHidden = true
+        }
+
+        let controller = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        let navigation = UINavigationController(rootViewController: controller)
+        root.present(navigation, animated: false)
+        navigation.view.layoutIfNeeded()
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        var resolvedControl: UIPasteControl?
+        while ContinuousClock.now < deadline {
+            if let pasteControl = findPasteControl(in: navigation.view),
+               pasteControl.frame.width >= 44,
+               pasteControl.frame.height >= 34
+            {
+                resolvedControl = pasteControl
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let pasteControl = try #require(resolvedControl ?? findPasteControl(in: navigation.view))
+        #expect(pasteControl.frame.width >= 44)
+        #expect(pasteControl.frame.height >= 34)
     }
 
     @Test
@@ -323,7 +368,8 @@ struct QuickAddViewControllerTests {
                pasteControl.intrinsicContentSize.height > 0,
                abs(pasteControl.frame.width - pasteControl.intrinsicContentSize.width) <= 0.5,
                abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5,
-               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 }) {
+               pasteControl.subviews.allSatisfy({ $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+            {
                 resolvedControl = pasteControl
                 break
             }
@@ -340,6 +386,102 @@ struct QuickAddViewControllerTests {
         #expect(abs(pasteControl.frame.height - pasteControl.intrinsicContentSize.height) <= 0.5)
         #expect(topBar.frame.height >= pasteControl.frame.height - 0.5)
         #expect(pasteControl.subviews.allSatisfy { $0.bounds.width >= 1 && $0.bounds.height >= 1 })
+    }
+
+    @Test
+    func mixedEmptyTextAndImagePasteFallsBackToInMemoryOCRAndCancelsOnManualEdit() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        env.imageRecognizer.results = ["【菜鸟驿站】您的包裹已到星河路菜鸟驿站，凭取件码 3-2-1048 领取。"]
+
+        let controller = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        controller.loadViewIfNeeded()
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+        let image = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let pngData = try #require(image.pngData())
+
+        let emptyTextProvider = NSItemProvider(object: "   " as NSString)
+        let imageProvider = NSItemProvider()
+        imageProvider.registerDataRepresentation(forTypeIdentifier: "public.png", visibility: .all) { completion in
+            completion(pngData, nil)
+            return nil
+        }
+
+        controller.paste(itemProviders: [emptyTextProvider, imageProvider])
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while controller.drafts.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(controller.drafts.count == 1)
+        #expect(controller.drafts[0].pickupCode == "3-2-1048")
+        #expect(controller.ocrThumbnails.count == 1)
+
+        // Slow OCR task interrupted by manual typing must NOT overwrite user input.
+        env.imageRecognizer.delay = .milliseconds(80)
+        env.imageRecognizer.results = ["", "【菜鸟驿站】取件码 9-9-9999"]
+        let slowTask = Task {
+            await controller.recognizeImageDataList([pngData])
+        }
+        try await Task.sleep(for: .milliseconds(15))
+        controller.updateInputText("【顺丰】取件码 5678")
+        await slowTask.value
+
+        #expect(controller.inputText == "【顺丰】取件码 5678")
+        #expect(controller.drafts.first?.pickupCode == "5678")
+    }
+
+    @Test
+    func editParcelControllerLaysOutCleanlyWhenPushedInPresentedSheet() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let quickAdd = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        let nav = UINavigationController(rootViewController: quickAdd)
+        nav.modalPresentationStyle = .pageSheet
+        host.present(nav, animated: false)
+        try await Task.sleep(for: .milliseconds(150))
+
+        var savedDraft: ParsedParcelDraft?
+        let editor = EditParcelViewController(
+            mode: .new,
+            dependencies: env.dependencies,
+            onSave: { draft in
+                savedDraft = draft
+            }
+        )
+        nav.pushViewController(editor, animated: true)
+        try await Task.sleep(for: .milliseconds(600))
+
+        editor.selectDirection(.outbound)
+        editor.selectChannel(.station)
+        editor.updateField(.pickupCode, value: "TH-9048")
+        editor.view.layoutIfNeeded()
+        editor.commitSave()
+
+        #expect(savedDraft?.direction == .outbound)
+        #expect(savedDraft?.channel == .station)
+        #expect(savedDraft?.pickupCode == "TH-9048")
     }
 
     private func findPasteControl(in view: UIView) -> UIPasteControl? {

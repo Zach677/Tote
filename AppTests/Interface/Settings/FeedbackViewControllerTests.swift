@@ -83,13 +83,22 @@ struct FeedbackViewControllerTests {
         let succeeded = await sendTask.value
         #expect(!succeeded)
         #expect(!controller.isSending)
-        #expect(!controller.isModalInPresentation)
-        #expect(!nav.isModalInPresentation)
+        // Draft is preserved on failure, so interactive swipe-dismiss remains gated behind discard confirmation.
+        #expect(controller.hasUnsavedDraft)
+        #expect(controller.isModalInPresentation)
+        #expect(nav.isModalInPresentation)
         #expect(controller.navigationItem.leftBarButtonItem?.isEnabled == true)
         #expect(controller.errorMessage == "Temporarily unavailable")
         #expect(controller.messageText == "Keep this message on error")
         #expect(controller.selectedImages.count == 1)
         #expect(controller.canSend)
+
+        // Clearing the draft unlocks modal swipe-to-dismiss.
+        controller.updateMessage("")
+        controller.removeImage(at: 0)
+        #expect(!controller.hasUnsavedDraft)
+        #expect(!controller.isModalInPresentation)
+        #expect(!nav.isModalInPresentation)
     }
 
     private static func makeTinyImage(color: UIColor) -> UIImage {

@@ -3,6 +3,7 @@ import UIKit
 final class QuickAddResultsHeaderView: UICollectionReusableView {
     private let titleLabel = UILabel()
     private let duplicateLabel = UILabel()
+    private let hairlineView = HairlineView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -15,9 +16,9 @@ final class QuickAddResultsHeaderView: UICollectionReusableView {
     }
 
     func configure(totalCount: Int, duplicateCount: Int) {
-        titleLabel.text = String(localized: "\(totalCount) Parcels Found")
+        titleLabel.text = String(localized: "\(totalCount) Found")
         if duplicateCount > 0 {
-            duplicateLabel.text = String(localized: "\(duplicateCount) already added")
+            duplicateLabel.text = String(localized: "\(duplicateCount) already pending")
             duplicateLabel.isHidden = false
         } else {
             duplicateLabel.text = nil
@@ -28,16 +29,16 @@ final class QuickAddResultsHeaderView: UICollectionReusableView {
 
 private extension QuickAddResultsHeaderView {
     func configureLayout() {
-        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .systemFont(ofSize: 15, weight: .semibold)
-        )
+        backgroundColor = TotePalette.paper
+
+        titleLabel.font = ParcelTypography.sectionHeaderTitleFont
         titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.textColor = .label
+        titleLabel.textColor = TotePalette.inkMuted
         titleLabel.numberOfLines = 0
 
-        duplicateLabel.font = .preferredFont(forTextStyle: .footnote)
+        duplicateLabel.font = ParcelTypography.sectionHeaderCountFont
         duplicateLabel.adjustsFontForContentSizeCategory = true
-        duplicateLabel.textColor = .secondaryLabel
+        duplicateLabel.textColor = TotePalette.inkMuted
         duplicateLabel.setContentHuggingPriority(.required, for: .horizontal)
         duplicateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -48,12 +49,17 @@ private extension QuickAddResultsHeaderView {
         stackView.spacing = 8
 
         addSubview(stackView)
+        addSubview(hairlineView)
 
         NSLayoutConstraint.activate([
-            stackView.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-            stackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            stackView.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            stackView.bottomAnchor.constraint(equalTo: hairlineView.topAnchor, constant: -7),
+
+            hairlineView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            hairlineView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            hairlineView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 }

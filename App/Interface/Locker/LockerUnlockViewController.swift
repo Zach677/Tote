@@ -14,6 +14,7 @@ final class LockerUnlockViewController: UIViewController {
     let dependencies: AppDependencies
     private(set) var parcel: Parcel
     var onParcelUpdated: (Parcel) -> Void = { _ in }
+    var onParcelDeleted: (Parcel) -> Void = { _ in }
     var onMarkPickedUp: (Parcel.ID) -> Void = { _ in }
 
     private(set) var unlockState: UnlockState = .ready
@@ -31,22 +32,25 @@ final class LockerUnlockViewController: UIViewController {
     let scrollView = UIScrollView()
     let contentStack = UIStackView()
 
-    let codeCard = UIView()
+    let codeSectionView = UIView()
     let codeEyebrowLabel = UILabel()
+    let codeRowStack = UIStackView()
     let codeLabel = UILabel()
     let copyButton = UIButton(type: .system)
+    let codeMetaLabel = UILabel()
+    let codeHairline = HairlineView()
 
-    let cabinetCard = UIView()
-    let cabinetTitleLabel = UILabel()
+    let cabinetBar = UIView()
     let cabinetValueLabel = UILabel()
     let cabinetStatusLabel = UILabel()
     let cabinetPickerButton = UIButton(type: .system)
-    let cabinetSpinner = UIActivityIndicatorView(style: .medium)
 
-    let resultCard = UIView()
-    let resultTitleLabel = UILabel()
-    let resultBigValueLabel = UILabel()
-    let resultMessageLabel = UILabel()
+    let stageView = UIView()
+    let stageStatusStack = UIStackView()
+    let stageDotView = UIView()
+    let stageTitleLabel = UILabel()
+    let stageHeroLabel = UILabel()
+    let stageMessageLabel = UILabel()
 
     let primaryButton = UIButton(type: .system)
     let secondaryButton = UIButton(type: .system)
@@ -88,15 +92,30 @@ final class LockerUnlockViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = TotePalette.paper
         configureNavigationBar()
         configureLayout()
         render()
 
         if dependencies.yixiaoji.currentSession != nil {
-            lookupTask = Task { [weak self] in
-                await self?.performInitialLookup()
-            }
+            startInitialLookupTask()
+        }
+    }
+
+    func startInitialLookupTask() {
+        lookupTask?.cancel()
+        lookupTask = Task { [weak self] in
+            await self?.performInitialLookup()
+        }
+    }
+
+    func cancelInFlightLookup() {
+        lookupTask?.cancel()
+        lookupTask = nil
+        lookupGeneration += 1
+        if isLoadingCabinets {
+            isLoadingCabinets = false
+            render()
         }
     }
 
@@ -105,6 +124,13 @@ final class LockerUnlockViewController: UIViewController {
 
         lookupGeneration += 1
         let generation = lookupGeneration
+        let expectedCode = parcel.normalizedPickupCode
+        let expectedDirection = parcel.direction
+        let expectedChannel = parcel.channel
+        guard expectedDirection == .pickup, expectedChannel == .locker, !expectedCode.isEmpty else {
+            return
+        }
+
         isLoadingCabinets = true
         render()
 
@@ -115,9 +141,6 @@ final class LockerUnlockViewController: UIViewController {
             }
         }
 
-        // If this parcel has no exact cabinet binding yet (e.g. pasted manually),
-        // check Yixiaoji keyword search first, then fall back to pending parcels list.
-        // Never overwrite a manual selection made while awaiting network responses.
         if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty, parcel.hasPickupCode {
             let initialLabel = selectedCabinetName
             let initialMAC = selectedCabinetMAC
@@ -126,10 +149,11 @@ final class LockerUnlockViewController: UIViewController {
             guard !Task.isCancelled, lookupGeneration == generation else { return }
 
             if !userSelectedCabinetManually, selectedCabinetMAC.isEmpty,
-               let bestMatch = findBestRemoteMatch(in: searchMatches)
+               let bestMatch = findBestRemoteMatch(in: searchMatches, expectedCode: expectedCode)
             {
                 applyMatchedRemoteParcel(
                     bestMatch,
+                    expectedCode: expectedCode,
                     expectedLabel: initialLabel,
                     expectedMAC: initialMAC,
                     expectedSiteID: initialSiteID
@@ -138,10 +162,11 @@ final class LockerUnlockViewController: UIViewController {
                       let pendingBatch = try? await dependencies.yixiaoji.fetchPendingParcels(),
                       !Task.isCancelled, lookupGeneration == generation,
                       !userSelectedCabinetManually, selectedCabinetMAC.isEmpty,
-                      let bestMatch = findBestRemoteMatch(in: pendingBatch.parcels)
+                      let bestMatch = findBestRemoteMatch(in: pendingBatch.parcels, expectedCode: expectedCode)
             {
                 applyMatchedRemoteParcel(
                     bestMatch,
+                    expectedCode: expectedCode,
                     expectedLabel: initialLabel,
                     expectedMAC: initialMAC,
                     expectedSiteID: initialSiteID
@@ -170,6 +195,7 @@ final class LockerUnlockViewController: UIViewController {
                     ) {
                         reconcileResolvedCabinetName(
                             matched.name,
+                            expectedCode: expectedCode,
                             expectedLabel: snapshotLabel,
                             expectedMAC: snapshotMAC,
                             expectedSiteID: snapshotSiteID
@@ -203,7 +229,7 @@ final class LockerUnlockViewController: UIViewController {
         isCabinetNameVerified = !cabinet.name.isEmpty
         dependencies.yixiaoji.lastSelectedCabinet = cabinet
 
-        persistManualCabinetSelection(cabinet)
+        persistManualCabinetSelection(cabinet, expectedCode: parcel.normalizedPickupCode)
 
         if case .failed = unlockState {
             unlockState = .ready
@@ -241,23 +267,23 @@ final class LockerUnlockViewController: UIViewController {
             switch apiError {
             case .notSignedIn:
                 unlockState = .failed(
-                    message: String(localized: "Sign in to Yixiaoji to open lockers."),
+                    message: String(localized: "Sign in again to open lockers"),
                     isSessionExpired: true
                 )
             case .missingCabinetSelection:
                 unlockState = .ready
             case let .sessionExpired(message):
-                let text = message.isEmpty ? String(localized: "Your Yixiaoji session expired. Please sign in again.") : message
+                let text = message.isEmpty ? String(localized: "Sign in again to open lockers") : message
                 unlockState = .failed(message: text, isSessionExpired: true)
             case let .unlockUnconfirmed(message, _):
                 unlockState = .unconfirmed(message: message)
                 UINotificationFeedbackGenerator(view: view).notificationOccurred(.warning)
             case let .serverError(message), let .invalidCredentials(message), let .storageError(message):
-                let text = message.isEmpty ? String(localized: "Couldn’t open the locker. Check the selected locker and try again.") : message
+                let text = message.isEmpty ? String(localized: "Check the locker and try again") : message
                 unlockState = .failed(message: text, isSessionExpired: false)
             case .invalidResponse, .networkError:
                 unlockState = .failed(
-                    message: String(localized: "Couldn’t reach Yixiaoji. Check your connection and try again."),
+                    message: String(localized: "Check the locker and try again"),
                     isSessionExpired: false
                 )
             }
@@ -266,7 +292,7 @@ final class LockerUnlockViewController: UIViewController {
             }
         } catch {
             unlockState = .failed(
-                message: String(localized: "Couldn’t reach Yixiaoji. Check your connection and try again."),
+                message: String(localized: "Check the locker and try again"),
                 isSessionExpired: false
             )
             UINotificationFeedbackGenerator(view: view).notificationOccurred(.error)
@@ -284,9 +310,11 @@ final class LockerUnlockViewController: UIViewController {
             argument: String(localized: "Copied \(parcel.pickupCode)")
         )
 
-        var config = copyButton.configuration ?? .tinted()
-        config.title = String(localized: "Copied")
-        config.image = UIImage(systemName: "checkmark")
+        var config = copyButton.configuration ?? .plain()
+        var titleAttr = AttributedString(String(localized: "Copied"))
+        titleAttr.font = ParcelTypography.pillFont
+        config.attributedTitle = titleAttr
+        config.baseForegroundColor = TotePalette.inkPrimary
         copyButton.configuration = config
 
         copyResetTask?.cancel()
@@ -306,6 +334,74 @@ final class LockerUnlockViewController: UIViewController {
         dismiss(animated: true)
     }
 
+    func pushEditParcel() {
+        guard unlockState != .unlocking else { return }
+        cancelInFlightLookup()
+
+        let editor = EditParcelViewController(
+            mode: .editExisting(parcel),
+            dependencies: dependencies,
+            onSave: { [weak self] draft in
+                self?.applyEditedDraft(draft)
+            },
+            onDelete: { [weak self] deleted in
+                self?.handleDeletedParcel(deleted)
+            }
+        )
+        navigationController?.pushViewController(editor, animated: true)
+    }
+
+    @discardableResult
+    func applyEditedDraft(_ draft: ParsedParcelDraft) -> Bool {
+        cancelInFlightLookup()
+        do {
+            let result = try dependencies.parcelStore.updateEditableFields(
+                id: parcel.id,
+                direction: draft.direction,
+                channel: draft.channel,
+                pickupCode: draft.pickupCode,
+                trackingNumber: draft.trackingNumber,
+                stationLabel: draft.stationLabel,
+                note: draft.note
+            )
+            let updated = result.updated
+            let codeOrTargetChanged = updated.normalizedPickupCode != parcel.normalizedPickupCode
+                || updated.lockerMAC != parcel.lockerMAC
+                || updated.lockerSiteID != parcel.lockerSiteID
+            parcel = updated
+            onParcelUpdated(updated)
+
+            let isSignedIn = dependencies.yixiaoji.currentSession != nil
+            guard updated.detailRoute(isSignedInToYixiaoji: isSignedIn) == .yixiaojiSmartLocker else {
+                dismiss(animated: true)
+                return false
+            }
+
+            selectedCabinetName = updated.stationLabel
+            selectedCabinetMAC = updated.lockerMAC
+            selectedSiteID = updated.lockerSiteID
+            didAutoMatchCabinet = !updated.lockerMAC.isEmpty
+            if codeOrTargetChanged {
+                unlockState = .ready
+                userSelectedCabinetManually = false
+                isUsingLastSelectedCabinet = false
+                isCabinetNameVerified = false
+            }
+
+            navigationController?.popViewController(animated: true)
+            render()
+            if codeOrTargetChanged, isSignedIn {
+                startInitialLookupTask()
+            }
+            return true
+        } catch ParcelStoreError.parcelNotFound {
+            dismiss(animated: true)
+            return false
+        } catch {
+            return false
+        }
+    }
+
     func pushLogin() {
         let existingUsername = dependencies.yixiaoji.currentSession?.username ?? ""
         let loginController = YixiaojiLoginViewController(
@@ -316,10 +412,7 @@ final class LockerUnlockViewController: UIViewController {
             unlockState = .ready
             navigationController?.popViewController(animated: true)
             render()
-            lookupTask?.cancel()
-            lookupTask = Task { [weak self] in
-                await self?.performInitialLookup()
-            }
+            startInitialLookupTask()
         }
         navigationController?.pushViewController(loginController, animated: true)
     }
@@ -360,6 +453,14 @@ final class LockerUnlockViewController: UIViewController {
 }
 
 private extension LockerUnlockViewController {
+    func handleDeletedParcel(_ deleted: Parcel) {
+        cancelInFlightLookup()
+        if (try? dependencies.parcelStore.delete(id: deleted.id)) != nil {
+            onParcelDeleted(deleted)
+        }
+        dismiss(animated: true)
+    }
+
     func startUnlockTask() {
         unlockTask?.cancel()
         unlockTask = Task { [weak self] in
@@ -367,8 +468,11 @@ private extension LockerUnlockViewController {
         }
     }
 
-    func findBestRemoteMatch(in candidates: [YixiaojiRemoteParcel]) -> YixiaojiRemoteParcel? {
-        let normalizedTarget = parcel.normalizedPickupCode
+    func findBestRemoteMatch(
+        in candidates: [YixiaojiRemoteParcel],
+        expectedCode: String
+    ) -> YixiaojiRemoteParcel? {
+        let normalizedTarget = expectedCode
         let targetIsPureDigits = Self.isASCIIPureDigits(normalizedTarget)
         let strippedTarget = String(normalizedTarget.drop(while: { $0 == "0" }))
 
@@ -405,8 +509,6 @@ private extension LockerUnlockViewController {
 
         guard let first = matches.first else { return nil }
 
-        // Fail closed when multiple remote parcels share the same pickup code
-        // but point to different cabinets.
         let distinctTargets = Set(
             matches.compactMap { candidate -> String? in
                 let mac = YixiaojiResponseParser.cleanMAC(candidate.cabinetMAC).lowercased()
@@ -427,21 +529,17 @@ private extension LockerUnlockViewController {
 
     func applyMatchedRemoteParcel(
         _ remote: YixiaojiRemoteParcel,
+        expectedCode: String,
         expectedLabel: String,
         expectedMAC: String,
         expectedSiteID: String
     ) {
-        // Reload the latest persisted record so concurrent edits (such as note changes)
-        // are preserved and deleted or picked-up parcels are never mutated or recreated.
         guard let current = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
-              current.isPending
-        else {
-            return
-        }
-
-        // Reuse the shared locker target identity rule and verify the persisted target
-        // has not changed concurrently while lookup was in flight.
-        guard current.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
+              current.isPending,
+              current.channel == .locker,
+              current.direction == .pickup,
+              current.normalizedPickupCode == expectedCode,
+              current.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
               current.lockerSiteID == expectedSiteID,
               !ParcelStore.hasConflictingLockerTarget(
                   existingMAC: current.lockerMAC,
@@ -479,9 +577,12 @@ private extension LockerUnlockViewController {
         persistUpdatedParcel(updated)
     }
 
-    func persistManualCabinetSelection(_ cabinet: YixiaojiCabinet) {
+    func persistManualCabinetSelection(_ cabinet: YixiaojiCabinet, expectedCode: String) {
         guard let current = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
-              current.isPending
+              current.isPending,
+              current.channel == .locker,
+              current.direction == .pickup,
+              current.normalizedPickupCode == expectedCode
         else {
             return
         }
@@ -494,6 +595,7 @@ private extension LockerUnlockViewController {
 
     func reconcileResolvedCabinetName(
         _ resolvedName: String,
+        expectedCode: String,
         expectedLabel: String,
         expectedMAC: String,
         expectedSiteID: String
@@ -501,14 +603,20 @@ private extension LockerUnlockViewController {
         let cleanResolved = resolvedName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanResolved.isEmpty else { return }
 
+        guard let persisted = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
+              persisted.isPending,
+              persisted.channel == .locker,
+              persisted.direction == .pickup,
+              persisted.normalizedPickupCode == expectedCode,
+              persisted.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
+              persisted.lockerSiteID == expectedSiteID
+        else {
+            isCabinetNameVerified = false
+            return
+        }
+
         if cleanResolved == expectedLabel.trimmingCharacters(in: .whitespacesAndNewlines) {
-            guard let persisted = try? dependencies.parcelStore.load().first(where: { $0.id == parcel.id }),
-                  persisted.isPending,
-                  persisted.channel == .locker,
-                  persisted.lockerMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
-                  persisted.lockerSiteID == expectedSiteID,
-                  persisted.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) == cleanResolved
-            else {
+            guard persisted.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) == cleanResolved else {
                 isCabinetNameVerified = false
                 return
             }
