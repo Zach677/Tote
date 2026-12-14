@@ -76,6 +76,9 @@ public struct ParcelDeduplicator: Sendable {
         if !cleanCode.isEmpty {
             merged.pickupCode = cleanCode
         }
+        if Self.canUpgradeTrackingOnlyToOutbound(existing: existing, incoming: draft) {
+            merged.direction = .outbound
+        }
         if merged.trackingNumber.isEmpty, !cleanTracking.isEmpty {
             merged.trackingNumber = cleanTracking
         }
@@ -115,6 +118,7 @@ private extension ParcelDeduplicator {
         if draft.hasPickupCode {
             if let existing = pending.first(where: { candidate in
                 guard candidate.hasPickupCode,
+                      candidate.direction == draft.direction,
                       candidate.channel == draft.channel,
                       candidate.normalizedPickupCode == draft.normalizedPickupCode
                 else { return false }
@@ -132,9 +136,13 @@ private extension ParcelDeduplicator {
         }
 
         if draft.hasTrackingNumber {
-            if let existing = pending.first(where: {
-                $0.hasTrackingNumber
-                    && $0.normalizedTrackingNumber == draft.normalizedTrackingNumber
+            if let existing = pending.first(where: { candidate in
+                guard candidate.hasTrackingNumber,
+                      candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
+                else { return false }
+
+                return candidate.direction == draft.direction
+                    || Self.canUpgradeTrackingOnlyToOutbound(existing: candidate, incoming: draft)
             }) {
                 if existing.isTrackingOnly, draft.hasPickupCode {
                     return .upgradeTrackingOnly(existingID: existing.id)
@@ -144,5 +152,18 @@ private extension ParcelDeduplicator {
         }
 
         return .new
+    }
+
+    static func canUpgradeTrackingOnlyToOutbound(
+        existing: Parcel,
+        incoming: ParsedParcelDraft
+    ) -> Bool {
+        existing.isTrackingOnly
+            && existing.direction == .pickup
+            && incoming.direction == .outbound
+            && incoming.hasPickupCode
+            && existing.source != .synced
+            && YixiaojiResponseParser.cleanMAC(existing.lockerMAC).isEmpty
+            && YixiaojiResponseParser.cleanSiteID(existing.lockerSiteID).isEmpty
     }
 }

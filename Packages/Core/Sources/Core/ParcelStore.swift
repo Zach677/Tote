@@ -35,16 +35,21 @@ public struct ParcelStore: Sendable {
     public static let currentSchemaVersion = 1
 
     public let fileURL: URL
-    public let retentionDays: Int
+    private let retentionDaysProvider: @Sendable () -> Int?
     private let now: @Sendable () -> Date
+
+    public var currentRetentionDays: Int? {
+        retentionDaysProvider().map { max(0, $0) }
+    }
 
     public init(
         fileURL: URL,
         retentionDays: Int = ParcelStore.defaultRetentionDays,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
+        let clampedDays = max(0, retentionDays)
         self.fileURL = fileURL
-        self.retentionDays = max(0, retentionDays)
+        retentionDaysProvider = { clampedDays }
         self.now = now
     }
 
@@ -61,24 +66,51 @@ public struct ParcelStore: Sendable {
         )
     }
 
+    public init(
+        fileURL: URL,
+        retentionDaysProvider: @escaping @Sendable () -> Int?,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.fileURL = fileURL
+        self.retentionDaysProvider = retentionDaysProvider
+        self.now = now
+    }
+
+    public init(
+        directoryURL: URL,
+        fileName: String = ParcelStore.defaultFileName,
+        retentionDaysProvider: @escaping @Sendable () -> Int?,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.init(
+            fileURL: directoryURL.appendingPathComponent(fileName, isDirectory: false),
+            retentionDaysProvider: retentionDaysProvider,
+            now: now
+        )
+    }
+
     public func load() throws -> [Parcel] {
         let parcels = try readParcelsFromDisk()
-        let currentDate = now()
-        let rawCutoff = currentDate.addingTimeInterval(-TimeInterval(retentionDays) * 86400)
-        // Align with millisecond precision of ISO-8601 persistence so sub-ms truncation
-        // never prematurely prunes an exact retention-boundary timestamp.
-        let cutoff = Date(timeIntervalSince1970: floor(rawCutoff.timeIntervalSince1970 * 1000) / 1000)
-
-        let retained = parcels.filter { parcel in
-            guard let pickedUpAt = parcel.pickedUpAt else { return true }
-            return pickedUpAt >= cutoff
-        }
+        let retained = filterRetained(
+            parcels,
+            retentionDays: currentRetentionDays,
+            relativeTo: now()
+        )
 
         if retained.count != parcels.count {
             try saveParcelsToDisk(retained)
         }
 
         return retained
+    }
+
+    /// Counts how many currently stored picked-up parcels would be immediately pruned
+    /// if the store switches to `policy`, without modifying disk.
+    public func countPickedUpParcelsPruned(by policy: PickedUpRetentionPolicy) throws -> Int {
+        guard let targetDays = policy.retentionDays else { return 0 }
+        let parcels = try readParcelsFromDisk()
+        let retained = filterRetained(parcels, retentionDays: targetDays, relativeTo: now())
+        return max(0, parcels.count - retained.count)
     }
 
     public func add(
@@ -334,6 +366,7 @@ public struct ParcelStore: Sendable {
             for index in parcels.indices {
                 let parcel = parcels[index]
                 guard parcel.isPending,
+                      parcel.direction == .pickup,
                       parcel.source == .synced,
                       parcel.channel == .locker,
                       !matchedParcelIDs.contains(parcel.id)
@@ -400,6 +433,7 @@ public struct ParcelStore: Sendable {
         let currentMAC = current.lockerMAC.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentSite = current.lockerSiteID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard current.isPending,
+              current.direction == .pickup,
               current.channel == .locker,
               current.stationLabel.trimmingCharacters(in: .whitespacesAndNewlines) == expectedLabel,
               currentMAC.caseInsensitiveCompare(expectedMAC) == .orderedSame,
@@ -461,6 +495,87 @@ public struct ParcelStore: Sendable {
 
         try saveParcelsToDisk(parcels)
         return parcels
+    }
+
+    /// Single source of truth for editing persisted parcels (used by EditParcelViewController
+    /// and Dashboard context-menu category switches). Reloads the latest disk row, applies
+    /// editable fields, and clears stale locker targets / synced status when appropriate.
+    @discardableResult
+    public func updateEditableFields(
+        id: UUID,
+        direction: ParcelDirection,
+        channel: PickupChannel,
+        pickupCode: String,
+        trackingNumber: String,
+        stationLabel: String,
+        note: String
+    ) throws -> (updated: Parcel, parcels: [Parcel]) {
+        var parcels = try load()
+        guard let index = parcels.firstIndex(where: { $0.id == id }) else {
+            throw ParcelStoreError.parcelNotFound(id)
+        }
+
+        let updated = parcels[index].applyingEditableFields(
+            direction: direction,
+            channel: channel,
+            pickupCode: pickupCode,
+            trackingNumber: trackingNumber,
+            stationLabel: stationLabel,
+            note: note,
+            updatedAt: now()
+        )
+        guard updated.isValid else {
+            throw ParcelStoreError.invalidParcel
+        }
+
+        parcels[index] = updated
+        try saveParcelsToDisk(parcels)
+        return (updated, parcels)
+    }
+
+    @discardableResult
+    public func restoreStatus(id: UUID, status: ParcelStatus) throws -> [Parcel] {
+        var parcels = try load()
+        guard let index = parcels.firstIndex(where: { $0.id == id }) else {
+            throw ParcelStoreError.parcelNotFound(id)
+        }
+
+        let currentDate = now()
+        parcels[index].status = status
+        parcels[index].updatedAt = currentDate
+
+        let retained = filterRetained(
+            parcels,
+            retentionDays: currentRetentionDays,
+            relativeTo: currentDate
+        )
+        try saveParcelsToDisk(retained)
+        return retained
+    }
+
+    @discardableResult
+    public func restoreDeleted(_ parcel: Parcel) throws -> [Parcel] {
+        let normalized = parcel.trimmed()
+        guard normalized.isValid else {
+            throw ParcelStoreError.invalidParcel
+        }
+
+        var parcels = try load()
+        if parcels.contains(where: { $0.id == normalized.id }) {
+            return parcels
+        }
+
+        let currentDate = now()
+        parcels.append(normalized)
+        let retained = filterRetained(
+            parcels,
+            retentionDays: currentRetentionDays,
+            relativeTo: currentDate
+        )
+        if retained.contains(where: { $0.id == normalized.id }) {
+            try saveParcelsToDisk(retained)
+        }
+        return retained
     }
 
     @discardableResult
@@ -603,7 +718,11 @@ private extension ParcelStore {
         _ draft: ParsedParcelDraft,
         existing: Parcel
     ) -> Bool {
-        guard draft.isValid, existing.isPending else { return false }
+        guard draft.isValid,
+              draft.direction == .pickup,
+              existing.isPending,
+              existing.direction == .pickup
+        else { return false }
 
         let matchesByPickupCode: Bool = {
             guard draft.hasPickupCode,
@@ -646,7 +765,7 @@ private extension ParcelStore {
         _ lhs: ParsedParcelDraft,
         _ rhs: ParsedParcelDraft
     ) -> Bool {
-        guard lhs.channel == rhs.channel else { return false }
+        guard lhs.channel == rhs.channel, lhs.direction == rhs.direction else { return false }
 
         if lhs.hasTrackingNumber, rhs.hasTrackingNumber,
            lhs.normalizedTrackingNumber != rhs.normalizedTrackingNumber
@@ -688,7 +807,7 @@ private extension ParcelStore {
         against pending: [Parcel],
         excluding excludedIDs: Set<UUID> = []
     ) -> SyncMatchOutcome {
-        guard draft.isValid else { return .new }
+        guard draft.isValid, draft.direction == .pickup else { return .new }
         let eligiblePending = excludedIDs.isEmpty
             ? pending
             : pending.filter { !excludedIDs.contains($0.id) }
@@ -696,6 +815,7 @@ private extension ParcelStore {
         if draft.hasPickupCode {
             let pickupMatches: [(parcel: Parcel, kind: SyncMatchKind)] = eligiblePending.compactMap { candidate in
                 guard candidate.hasPickupCode,
+                      candidate.direction == .pickup,
                       candidate.channel == draft.channel,
                       candidate.normalizedPickupCode == draft.normalizedPickupCode
                 else { return nil }
@@ -716,6 +836,7 @@ private extension ParcelStore {
         if draft.hasTrackingNumber {
             let trackingMatches: [(parcel: Parcel, kind: SyncMatchKind)] = eligiblePending.compactMap { candidate in
                 guard candidate.hasTrackingNumber,
+                      candidate.direction == .pickup,
                       candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
                 else { return nil }
 
@@ -803,7 +924,8 @@ private extension ParcelStore {
     /// Compares semantic parcel fields rather than `createdAt`/`updatedAt` so ISO-8601
     /// millisecond truncation on unrelated disk saves never looks like a local edit.
     static func hasLocalChanges(_ current: Parcel, since baseline: Parcel) -> Bool {
-        current.pickupCode != baseline.pickupCode
+        current.direction != baseline.direction
+            || current.pickupCode != baseline.pickupCode
             || current.trackingNumber != baseline.trackingNumber
             || current.channel != baseline.channel
             || current.stationLabel != baseline.stationLabel
@@ -812,6 +934,25 @@ private extension ParcelStore {
             || current.lockerSiteID != baseline.lockerSiteID
             || current.isPending != baseline.isPending
             || current.source != baseline.source
+    }
+
+    func filterRetained(
+        _ parcels: [Parcel],
+        retentionDays: Int?,
+        relativeTo currentDate: Date
+    ) -> [Parcel] {
+        guard let retentionDays else {
+            return parcels
+        }
+        let clampedDays = max(0, retentionDays)
+        let rawCutoff = currentDate.addingTimeInterval(-TimeInterval(clampedDays) * 86400)
+        // Align with millisecond precision of ISO-8601 persistence so sub-ms truncation
+        // never prematurely prunes an exact retention-boundary timestamp.
+        let cutoff = Date(timeIntervalSince1970: floor(rawCutoff.timeIntervalSince1970 * 1000) / 1000)
+        return parcels.filter { parcel in
+            guard let pickedUpAt = parcel.pickedUpAt else { return true }
+            return pickedUpAt >= cutoff
+        }
     }
 
     static func hasConflictingLockerTarget(existing: Parcel, incoming: ParsedParcelDraft) -> Bool {

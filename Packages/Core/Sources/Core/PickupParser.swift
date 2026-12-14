@@ -20,6 +20,20 @@ public struct PickupParser: Sendable {
 
         return deduplicateIntraInput(rawDrafts)
     }
+
+    public func inferChannel(pickupCode: String, trackingNumber: String) -> PickupChannel? {
+        let cleanedCode = ParcelNormalization.cleanDisplayCode(pickupCode)
+        let cleanedTracking = ParcelNormalization.cleanDisplayTrackingNumber(trackingNumber)
+        if !cleanedCode.isEmpty {
+            let resolved = resolveChannel(
+                explicitChannel: nil,
+                trackingNumber: cleanedTracking,
+                pickupCode: cleanedCode
+            )
+            return resolved == .other ? nil : resolved
+        }
+        return inferChannel(fromTrackingNumber: cleanedTracking)
+    }
 }
 
 // MARK: - Segmentation
@@ -237,11 +251,13 @@ private extension PickupParser {
         let explicitChannel = detectExplicitChannel(in: normalized) ?? segment.inheritedChannel
         let station = extractStationLabel(in: segment.text, normalized: normalized)
         let resolvedStation = station.isEmpty ? segment.inheritedStation : station
+        let direction = detectDirection(in: normalized, codeMatches: codeMatches)
 
         if codeMatches.isEmpty {
             return trackingMatches.map { tracking in
                 let channel = explicitChannel ?? inferChannel(fromTrackingNumber: tracking.value) ?? .other
                 return ParsedParcelDraft(
+                    direction: direction,
                     pickupCode: "",
                     trackingNumber: tracking.value,
                     channel: channel,
@@ -260,6 +276,7 @@ private extension PickupParser {
             )
             return [
                 ParsedParcelDraft(
+                    direction: direction,
                     pickupCode: codeMatches[0].value,
                     trackingNumber: trackingValue,
                     channel: channel,
@@ -277,6 +294,7 @@ private extension PickupParser {
                     pickupCode: code.value
                 )
                 return ParsedParcelDraft(
+                    direction: direction,
                     pickupCode: code.value,
                     trackingNumber: tracking.value,
                     channel: channel,
@@ -294,6 +312,7 @@ private extension PickupParser {
                 pickupCode: code.value
             )
             return ParsedParcelDraft(
+                direction: direction,
                 pickupCode: code.value,
                 trackingNumber: trackingValue,
                 channel: channel,
@@ -301,6 +320,26 @@ private extension PickupParser {
                 note: ""
             )
         }
+    }
+
+    func detectDirection(in normalized: String, codeMatches: [MatchedToken]) -> ParcelDirection {
+        let nsRange = NSRange(normalized.startIndex..., in: normalized)
+        if Patterns.explicitOutboundCodeLabel.firstMatch(in: normalized, options: [], range: nsRange) != nil {
+            return .outbound
+        }
+        if Patterns.pingOutboundActionCode.firstMatch(in: normalized, options: [], range: nsRange) != nil {
+            return .outbound
+        }
+        let hasReturnCodePrefix = codeMatches.contains { $0.value.hasPrefix("TH-") }
+        if hasReturnCodePrefix, normalized.contains("退货") {
+            return .outbound
+        }
+        let hasOutboundContext = Patterns.outboundContext.firstMatch(in: normalized, options: [], range: nsRange) != nil
+        let hasExplicitPickupArrival = Patterns.pickupArrivalContext.firstMatch(in: normalized, options: [], range: nsRange) != nil
+        if hasOutboundContext, !hasExplicitPickupArrival {
+            return .outbound
+        }
+        return .pickup
     }
 
     func deduplicateMatches(
@@ -766,13 +805,20 @@ private extension PickupParser {
         }
 
         let blockedSubstrings = [
-            "取件码", "取货码", "提货码", "自提码", "暂存码", "开柜码", "核销码", "运单号", "单号",
-            "pickup code", "tracking", "http://", "https://", "时间",
+            "取件码", "取货码", "提货码", "自提码", "暂存码", "开柜码", "核销码", "寄件码", "退货码", "揽收码", "运单号", "单号",
+            "pickup code", "drop-off code", "return code", "tracking", "http://", "https://", "时间",
             "¥", "￥", "$", "****", "到手", "实付", "合计", "包邮",
-            "退货", "退款", "发票", "客服", "好评", "满减", "优惠券", "电话", "联系",
+            "退货退款", "申请退货", "七天无理由", "7天无理由", "退换货",
+            "退款", "发票", "客服", "好评", "满减", "优惠券", "电话", "联系",
         ]
         if blockedSubstrings.contains(where: { lowered.contains($0) }) {
             return false
+        }
+        if lowered.contains("退货") {
+            let allowedReturnSuffixes = ["点", "驿站", "站", "柜", "网点", "中心", "point", "station", "locker"]
+            guard allowedReturnSuffixes.contains(where: { lowered.hasSuffix($0) }) else {
+                return false
+            }
         }
 
         let blockedPrefixes = ["您的", "请", "凭", "您", "预计", "已", "the ", "your "]
@@ -819,6 +865,7 @@ private extension PickupParser {
         if draft.hasPickupCode {
             if let index = existing.firstIndex(where: { candidate in
                 guard candidate.hasPickupCode,
+                      candidate.direction == draft.direction,
                       candidate.channel == draft.channel,
                       candidate.normalizedPickupCode == draft.normalizedPickupCode
                 else { return false }
@@ -837,9 +884,13 @@ private extension PickupParser {
         }
 
         if draft.hasTrackingNumber {
-            if let index = existing.firstIndex(where: {
-                $0.hasTrackingNumber
-                    && $0.normalizedTrackingNumber == draft.normalizedTrackingNumber
+            if let index = existing.firstIndex(where: { candidate in
+                guard candidate.hasTrackingNumber,
+                      candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
+                else { return false }
+
+                return candidate.direction == draft.direction
+                    || Self.canUpgradeTrackingOnlyToOutbound(existing: candidate, incoming: draft)
             }) {
                 return index
             }
@@ -852,6 +903,9 @@ private extension PickupParser {
         var merged = existing
         if !merged.hasPickupCode, incoming.hasPickupCode {
             merged.pickupCode = incoming.pickupCode
+        }
+        if Self.canUpgradeTrackingOnlyToOutbound(existing: existing, incoming: incoming) {
+            merged.direction = .outbound
         }
         if !merged.hasTrackingNumber, incoming.hasTrackingNumber {
             merged.trackingNumber = incoming.trackingNumber
@@ -868,6 +922,18 @@ private extension PickupParser {
             merged.note = incoming.note
         }
         return merged
+    }
+
+    static func canUpgradeTrackingOnlyToOutbound(
+        existing: ParsedParcelDraft,
+        incoming: ParsedParcelDraft
+    ) -> Bool {
+        existing.isTrackingOnly
+            && existing.direction == .pickup
+            && incoming.direction == .outbound
+            && incoming.hasPickupCode
+            && YixiaojiResponseParser.cleanMAC(existing.lockerMAC).isEmpty
+            && YixiaojiResponseParser.cleanSiteID(existing.lockerSiteID).isEmpty
     }
 }
 
@@ -919,6 +985,10 @@ private enum Patterns {
         makeRegex(#"[A-Za-z][A-Za-z0-9+.-]*://\S+"#),
         // Verification / OTP / non-parcel codes
         makeRegex(#"(?:验证码|校验码|动态码|安全码|(?:\b(?:verification|verify|security|auth|error|status|zip|postal|area|promo|coupon|invite|referral|discount|gift|redeem|access|pass|pin|backup|recovery|confirmation)\s+code\b))[\s:：为是#]*(?:\bis\b\s*)?[A-Za-z0-9-]{3,12}"#, options: .caseInsensitive),
+        // Chinese coupon / promo / points / event redemption codes (prevent false extraction from "领取码" / "凭…领取")
+        makeRegex(#"(?:优惠券|代金券|满减券|消费券|福利|活动|积分|礼品|兑换|抽奖|红包|会员)[^\n，,。；;！!？?]{0,8}(?:领取码|兑换码|核销码|优惠码|福利码)[\s:：为是#【\[\(（“"'「]*[A-Za-z0-9-]{3,16}[\]】\)）”"'」]*"#),
+        makeRegex(#"凭[\s【\[\(（“"'「]*[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}[\s】\]\)）”"'」]*领取[\s]*(?:优惠券|代金券|满减券|消费券|福利|积分|礼品|红包|会员|好礼|奖品)"#),
+        makeRegex(#"(?:活动|优惠券|代金券|满减券|消费券|福利|积分|红包)[^\n，,。；;！!？?]{0,8}(?:领取|兑换)[^\n，,。；;！!？?]{0,6}[A-Za-z0-9-]{3,12}"#),
         // Full calendar dates: 2026-11-26, 2026/11/26, 2026.11.26, 2026年11月26日
         makeRegex(#"(?<![A-Za-z0-9-])(?:19|20)\d{2}[-/.年](?:0?[1-9]|1[0-2])[-/.月](?:0?[1-9]|[12]\d|3[01])日?(?![A-Za-z0-9-])"#),
         // Year-month: 2026-11
@@ -927,7 +997,7 @@ private enum Patterns {
         makeRegex(#"(?<![A-Za-z0-9])\d{1,2}:\d{2}(?::\d{2})?(?:\s*-\s*\d{1,2}:\d{2}(?::\d{2})?)?(?![A-Za-z0-9])"#),
         // Prices and currencies
         makeRegex(#"[¥￥$]\s*\d+(?:\.\d+)?"#),
-        makeRegex(#"(?<![A-Za-z0-9-])\d+(?:\.\d+)?\s*(?:元|块|RMB|CNY|USD)(?![A-Za-z0-9])"#, options: .caseInsensitive),
+        makeRegex(#"(?<![A-Za-z0-9-])\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|块|RMB|CNY|USD)(?![A-Za-z0-9])"#, options: .caseInsensitive),
         // Labeled phone / hotline / last-4 digits
         makeRegex(#"(?:电话|联系|致电|详询|客服|热线|手机|tel|phone)[\s:：]*[+\d][\d-\s]{6,16}\d"#, options: .caseInsensitive),
         makeRegex(#"(?:手机)?尾号[\s:：为是]*\d{4}"#),
@@ -953,14 +1023,14 @@ private enum Patterns {
     )
 
     static let carrierTracking = makeRegex(
-        #"(?<![A-Za-z0-9])(?:SF\d{12,13}|JD(?:VA|VB|VC|VE|X|V|G|A)?\d{10,13}|YT\d{13}|JT\d{13}|DPK\d{12}|EMS\d{10,13}|E[A-Z]\d{9}CN)(?![A-Za-z0-9])"#,
+        #"(?<![A-Za-z0-9])(?:SF\d{12,13}|JD(?:VA|VB|VC|VE|X|V|G|A)?\d{10,13}|YT\d{13}|JT\d{13}|ZT\d{12,13}|YD\d{12,13}|ST\d{12,13}|DPK\d{12}|EMS\d{10,13}|E[A-Z]\d{9}CN)(?![A-Za-z0-9])"#,
         options: .caseInsensitive
     )
 
     static let numericTracking = makeRegex(#"(?<![A-Za-z0-9-])\d{12,16}(?![A-Za-z0-9-])"#)
 
     static let labeledCodePrefix = makeRegex(
-        #"(?:凭取件码|取件码|取货码|自提码|暂存码|凭码|提货码|开柜码|开箱码|核销码|领取码|\b(?:pickup|pick-up|collection|locker)\s*code\b|\bcode\b)"#,
+        #"(?:凭取件码|取件码|取货码|自提码|暂存码|凭码|提货码|开柜码|开箱码|核销码|领取码|上门取件码|寄件取件码|退货码|寄件码|揽收码|\b(?:pickup|pick-up|collection|locker|drop-off|dropoff|return)\s*code\b|\bcode\b)"#,
         options: .caseInsensitive
     )
 
@@ -968,7 +1038,20 @@ private enum Patterns {
     static let listCodeSeparator = makeRegex(#"[\]】\)）”"'」]*\s*(?:[、,，/&]|和|及|与)\s*[【\[\(（“"'「]*"#)
     static let labeledCodeToken = makeRegex(#"[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}(?![A-Za-z0-9-])"#)
 
-    static let pingActionCode = makeRegex(#"凭[\s【\[\(（“"'「]*([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})[\s】\]\)）”"'」]*(?:取件|取货|来取|自取|开柜|开箱|领取|提货)"#)
+    static let pingActionCode = makeRegex(#"凭[\s【\[\(（“"'「]*([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})[\s】\]\)）”"'」]*(?:取件|取货|来取|自取|开柜|开箱|领取|提货|寄件|寄出|退货|揽收)"#)
+    static let pingOutboundActionCode = makeRegex(#"凭[\s【\[\(（“"'「]*([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})[\s】\]\)）”"'」]*(?:寄件|寄出|退货|揽收)"#)
+
+    static let explicitOutboundCodeLabel = makeRegex(
+        #"(?:上门取件码|寄件取件码|退货码|寄件码|揽收码|\b(?:drop-off|dropoff|return)\s*code\b)"#,
+        options: .caseInsensitive
+    )
+    static let outboundContext = makeRegex(
+        #"(?:退货点|退货寄件|预约寄件|上门取件|上门揽收|驿站寄件|寄件服务|寄回|寄出|退货|\bdrop-off\b|\breturn\s+(?:parcel|package|item)\b)"#,
+        options: .caseInsensitive
+    )
+    static let pickupArrivalContext = makeRegex(
+        #"(?:已到达|已送达|已投放|已存放|已暂存|已存入|已入柜|已放入|已放至|已上架|已到|凭取件码|取件码|取货码|自提码|开柜码)"#
+    )
 
     static let hyphenatedCode = makeRegex(#"(?<![A-Za-z0-9-*])[A-Za-z0-9]{1,5}(?:-[A-Za-z0-9]{1,6}){1,3}(?![A-Za-z0-9-*])"#)
     static let twoPartFirst = makeRegex(#"^(?:[A-Za-z]{1,2}\d{0,3}|\d{1,4})$"#)
@@ -993,7 +1076,7 @@ private enum Patterns {
     static let trailingStationContact = makeRegex(#"[\s,，;；]*(?:电话|联系|致电|详询|手机)[\s:：]*.*$"#)
     static let leadingStationTag = makeRegex(#"^(?:[（(]\s*(?:代收点|自提点|取件点)\s*[）)]\s*|(?:代收点|自提点|取件点)[\s\-:：]+)"#)
 
-    private static let chineseStationCaptureAndTerminator = #"(?:[（(][^）)\n]{1,10}[）)]\s*)?[【\[]?([^\n，,。；;！!？?（(\[【\]】]+?)[】\]]?(?=\s*(?:上架|领取|取件|取货|取走|来取|自取|尽早取|尽快取|及时取|请及时取|取包裹|取快递|开柜|开箱|自提|凭|取件码|取货码|自提码|暂存码|提货码|开柜码|核销码|已经等很久|已等|等您|滞留|的包裹|[，,。；;！!？?（(\n]|$))"#
+    private static let chineseStationCaptureAndTerminator = #"(?:[（(][^）)\n]{1,10}[）)]\s*)?[【\[]?([^\n，,。；;！!？?（(\[【\]】]+?)[】\]]?(?=\s*(?:上架|领取|取件|取货|取走|来取|自取|尽早取|尽快取|及时取|请及时取|取包裹|取快递|取邮件|开柜|开箱|自提|寄件|寄出|寄回|揽收|退货(?!点|驿站|站|网点)|凭|取件码|取货码|自提码|暂存码|提货码|开柜码|核销码|寄件码|退货码|揽收码|已经等很久|已等|等您|滞留|的包裹|的邮件|[，,。；;！!？?（(\n]|$))"#
 
     static let stationPatterns: [NSRegularExpression] = [
         // Highest-confidence bracketed station clauses such as

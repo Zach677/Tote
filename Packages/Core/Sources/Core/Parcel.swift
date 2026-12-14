@@ -17,6 +17,11 @@ public enum PickupChannel: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
+public enum ParcelDirection: String, CaseIterable, Codable, Hashable, Sendable {
+    case pickup
+    case outbound
+}
+
 public enum ParcelSource: String, Codable, Hashable, Sendable {
     case pasted
     case manual
@@ -30,6 +35,7 @@ public enum ParcelStatus: Codable, Hashable, Sendable {
 
 public struct Parcel: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
+    public var direction: ParcelDirection
     public var pickupCode: String
     public var trackingNumber: String
     public var channel: PickupChannel
@@ -42,8 +48,25 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
     public var createdAt: Date
     public var updatedAt: Date
 
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case direction
+        case pickupCode
+        case trackingNumber
+        case channel
+        case stationLabel
+        case note
+        case lockerMAC
+        case lockerSiteID
+        case status
+        case source
+        case createdAt
+        case updatedAt
+    }
+
     public init(
         id: UUID = UUID(),
+        direction: ParcelDirection = .pickup,
         pickupCode: String = "",
         trackingNumber: String = "",
         channel: PickupChannel = .other,
@@ -57,6 +80,7 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
         updatedAt: Date = Date()
     ) {
         self.id = id
+        self.direction = direction
         self.pickupCode = pickupCode
         self.trackingNumber = trackingNumber
         self.channel = channel
@@ -68,6 +92,25 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
         self.source = source
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        // Legacy TestFlight 100.0 (1) parcels.json entries predate `direction` and default to `.pickup`.
+        // Invalid values still fail closed by throwing DecodingError.
+        direction = try container.decodeIfPresent(ParcelDirection.self, forKey: .direction) ?? .pickup
+        pickupCode = try container.decode(String.self, forKey: .pickupCode)
+        trackingNumber = try container.decode(String.self, forKey: .trackingNumber)
+        channel = try container.decode(PickupChannel.self, forKey: .channel)
+        stationLabel = try container.decode(String.self, forKey: .stationLabel)
+        note = try container.decode(String.self, forKey: .note)
+        lockerMAC = try container.decode(String.self, forKey: .lockerMAC)
+        lockerSiteID = try container.decode(String.self, forKey: .lockerSiteID)
+        status = try container.decode(ParcelStatus.self, forKey: .status)
+        source = try container.decode(ParcelSource.self, forKey: .source)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }
 
     public var normalizedPickupCode: String {
@@ -115,6 +158,7 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
     func trimmed() -> Parcel {
         Parcel(
             id: id,
+            direction: direction,
             pickupCode: ParcelNormalization.cleanDisplayCode(pickupCode),
             trackingNumber: ParcelNormalization.cleanDisplayTrackingNumber(trackingNumber),
             channel: channel,
@@ -128,10 +172,52 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
             updatedAt: updatedAt
         )
     }
+
+    /// Applies user-editable fields and cleans stale Yixiaoji locker bindings whenever
+    /// the parcel ceases to be the same coded `.pickup` `.locker` entry.
+    public func applyingEditableFields(
+        direction: ParcelDirection,
+        channel: PickupChannel,
+        pickupCode: String,
+        trackingNumber: String,
+        stationLabel: String,
+        note: String,
+        updatedAt: Date
+    ) -> Parcel {
+        let cleanedCode = ParcelNormalization.cleanDisplayCode(pickupCode)
+        let cleanedTracking = ParcelNormalization.cleanDisplayTrackingNumber(trackingNumber)
+        let preservesLockerBinding = channel == .locker
+            && direction == .pickup
+            && !cleanedCode.isEmpty
+            && cleanedCode == normalizedPickupCode
+
+        let resolvedSource: ParcelSource = if preservesLockerBinding {
+            source
+        } else {
+            source == .synced ? .manual : source
+        }
+
+        return Parcel(
+            id: id,
+            direction: direction,
+            pickupCode: cleanedCode,
+            trackingNumber: cleanedTracking,
+            channel: channel,
+            stationLabel: stationLabel.trimmingCharacters(in: .whitespacesAndNewlines),
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            lockerMAC: preservesLockerBinding ? lockerMAC.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            lockerSiteID: preservesLockerBinding ? lockerSiteID.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            status: status,
+            source: resolvedSource,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
 }
 
 public struct ParsedParcelDraft: Identifiable, Hashable, Sendable {
     public var id: UUID
+    public var direction: ParcelDirection
     public var pickupCode: String
     public var trackingNumber: String
     public var channel: PickupChannel
@@ -142,6 +228,7 @@ public struct ParsedParcelDraft: Identifiable, Hashable, Sendable {
 
     public init(
         id: UUID = UUID(),
+        direction: ParcelDirection = .pickup,
         pickupCode: String = "",
         trackingNumber: String = "",
         channel: PickupChannel = .other,
@@ -151,6 +238,7 @@ public struct ParsedParcelDraft: Identifiable, Hashable, Sendable {
         lockerSiteID: String = ""
     ) {
         self.id = id
+        self.direction = direction
         self.pickupCode = pickupCode
         self.trackingNumber = trackingNumber
         self.channel = channel
@@ -187,6 +275,7 @@ public struct ParsedParcelDraft: Identifiable, Hashable, Sendable {
     public func makeParcel(source: ParcelSource, now: Date) -> Parcel {
         Parcel(
             id: id,
+            direction: direction,
             pickupCode: ParcelNormalization.cleanDisplayCode(pickupCode),
             trackingNumber: ParcelNormalization.cleanDisplayTrackingNumber(trackingNumber),
             channel: channel,
