@@ -444,8 +444,12 @@ struct QuickAddViewControllerTests {
         let env = TestEnvironment()
         defer { env.cleanup() }
 
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
         let host = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer {
@@ -482,6 +486,145 @@ struct QuickAddViewControllerTests {
         #expect(savedDraft?.direction == .outbound)
         #expect(savedDraft?.channel == .station)
         #expect(savedDraft?.pickupCode == "TH-9048")
+    }
+
+    @Test
+    func ocrSuccessAndClearSynchronizeInputCellViews() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+        env.imageRecognizer.results = [
+            "【菜鸟驿站】您的包裹已到星河路菜鸟驿站，凭取件码 3-2-1048 领取。",
+            "",
+        ]
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = QuickAddViewController(
+            dependencies: env.dependencies,
+            existingParcels: []
+        ) { _ in }
+        let nav = UINavigationController(rootViewController: controller)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        nav.view.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+        let image = renderer.image { ctx in
+            UIColor.systemGray.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let pngData = try #require(image.pngData())
+
+        await controller.recognizeImageDataList([pngData])
+        controller.view.layoutIfNeeded()
+
+        let cell = try #require(allDescendants(of: nav.view).compactMap { $0 as? QuickAddInputCell }.first)
+        let spinnersAfterSuccess = allDescendants(of: cell.contentView).compactMap { $0 as? UIActivityIndicatorView }
+        let thumbScrollsAfterSuccess = allDescendants(of: cell.contentView)
+            .compactMap { $0 as? UIScrollView }
+            .filter { !($0 is UITextView) }
+        let thumbImageViewsAfterSuccess = thumbScrollsAfterSuccess
+            .flatMap { allDescendants(of: $0) }
+            .compactMap { $0 as? UIImageView }
+        let visibleLabelsAfterSuccess = allDescendants(of: cell.contentView)
+            .compactMap { $0 as? UILabel }
+            .filter { isEffectivelyVisible($0, within: cell.contentView) }
+            .compactMap(\.text)
+
+        #expect(!controller.isRecognizingImages)
+        #expect(controller.ocrThumbnails.count == 1)
+        #expect(spinnersAfterSuccess.allSatisfy { !$0.isAnimating && !isEffectivelyVisible($0, within: cell.contentView) })
+        #expect(thumbScrollsAfterSuccess.contains { isEffectivelyVisible($0, within: cell.contentView) })
+        #expect(thumbImageViewsAfterSuccess.count == 1)
+        #expect(!visibleLabelsAfterSuccess.contains(String(localized: "Reading photo…")))
+
+        // No-text OCR shows notice, then Clear removes notice and thumbnail image views.
+        await controller.recognizeImageDataList([pngData])
+        controller.view.layoutIfNeeded()
+        let visibleLabelsAfterNoText = allDescendants(of: cell.contentView)
+            .compactMap { $0 as? UILabel }
+            .filter { isEffectivelyVisible($0, within: cell.contentView) }
+            .compactMap(\.text)
+        #expect(visibleLabelsAfterNoText.contains(String(localized: "No text found in photo")))
+
+        controller.updateInputText("", syncInputCell: true)
+        controller.view.layoutIfNeeded()
+        let visibleLabelsAfterClear = allDescendants(of: cell.contentView)
+            .compactMap { $0 as? UILabel }
+            .filter { isEffectivelyVisible($0, within: cell.contentView) }
+            .compactMap(\.text)
+        let thumbImageViewsAfterClear = thumbScrollsAfterSuccess
+            .flatMap { allDescendants(of: $0) }
+            .compactMap { $0 as? UIImageView }
+
+        #expect(controller.ocrThumbnails.isEmpty)
+        #expect(controller.ocrNotice == nil)
+        #expect(!visibleLabelsAfterClear.contains(String(localized: "No text found in photo")))
+        #expect(thumbScrollsAfterSuccess.allSatisfy { !isEffectivelyVisible($0, within: cell.contentView) })
+        #expect(thumbImageViewsAfterClear.isEmpty)
+    }
+
+    @Test
+    func editParcelAutoExpandsMediumSheetToLarge() async throws {
+        let env = TestEnvironment()
+        defer { env.cleanup() }
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            host.dismiss(animated: false)
+            window.isHidden = true
+        }
+
+        let parcel = Parcel(pickupCode: "3-2-1048", channel: .station, stationLabel: "星河路菜鸟驿站")
+        let detail = ParcelDetailSheetViewController(parcel: parcel, dependencies: env.dependencies)
+        let nav = UINavigationController(rootViewController: detail)
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .medium
+        }
+        host.present(nav, animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(nav.sheetPresentationController?.selectedDetentIdentifier == .medium)
+        detail.pushEditParcel()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while nav.sheetPresentationController?.selectedDetentIdentifier != .large,
+              ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(nav.sheetPresentationController?.selectedDetentIdentifier == .large)
+    }
+
+    private func allDescendants(of root: UIView) -> [UIView] {
+        var views: [UIView] = [root]
+        for subview in root.subviews {
+            views.append(contentsOf: allDescendants(of: subview))
+        }
+        return views
+    }
+
+    private func isEffectivelyVisible(_ view: UIView, within root: UIView) -> Bool {
+        var current: UIView? = view
+        while let node = current {
+            if node.isHidden || node.alpha <= 0.01 { return false }
+            if node === root { return true }
+            current = node.superview
+        }
+        return true
     }
 
     private func findPasteControl(in view: UIView) -> UIPasteControl? {

@@ -28,6 +28,7 @@ final class LockerUnlockViewController: UIViewController {
     private(set) var isUsingLastSelectedCabinet = false
     private var userSelectedCabinetManually = false
     private var lookupGeneration = 0
+    private var shouldReloadLookupOnAppear = false
 
     let scrollView = UIScrollView()
     let contentStack = UIStackView()
@@ -102,7 +103,21 @@ final class LockerUnlockViewController: UIViewController {
         }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if shouldReloadLookupOnAppear,
+           dependencies.yixiaoji.currentSession != nil,
+           availableCabinets.isEmpty,
+           !isLoadingCabinets,
+           unlockState != .unlocking
+        {
+            shouldReloadLookupOnAppear = false
+            startInitialLookupTask()
+        }
+    }
+
     func startInitialLookupTask() {
+        shouldReloadLookupOnAppear = false
         lookupTask?.cancel()
         lookupTask = Task { [weak self] in
             await self?.performInitialLookup()
@@ -336,7 +351,11 @@ final class LockerUnlockViewController: UIViewController {
 
     func pushEditParcel() {
         guard unlockState != .unlocking else { return }
+        let hadInFlightLookup = lookupTask != nil || isLoadingCabinets
         cancelInFlightLookup()
+        if hadInFlightLookup, availableCabinets.isEmpty {
+            shouldReloadLookupOnAppear = true
+        }
 
         let editor = EditParcelViewController(
             mode: .editExisting(parcel),

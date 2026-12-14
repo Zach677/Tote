@@ -186,7 +186,10 @@ public struct Parcel: Identifiable, Codable, Hashable, Sendable {
     ) -> Parcel {
         let cleanedCode = ParcelNormalization.cleanDisplayCode(pickupCode)
         let cleanedTracking = ParcelNormalization.cleanDisplayTrackingNumber(trackingNumber)
-        let preservesLockerBinding = channel == .locker
+        let preservesLockerBinding = self.channel == .locker
+            && self.direction == .pickup
+            && hasPickupCode
+            && channel == .locker
             && direction == .pickup
             && !cleanedCode.isEmpty
             && cleanedCode == normalizedPickupCode

@@ -217,7 +217,7 @@ final class ParcelListCell: UICollectionViewListCell {
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    private static func warningDotAttachment(font: UIFont) -> NSAttributedString {
+    static func warningDotAttachment(font: UIFont) -> NSAttributedString {
         let size: CGFloat = 5
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
         let image = renderer.image { context in
@@ -400,9 +400,11 @@ private extension ParcelListCell {
     }
 
     func handleCheckCircleTapped() {
+        guard !checkCircleButton.isPendingCompletion else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        checkCircleButton.animateChecked { [weak self] in
-            self?.onPrimaryTrailingTapped()
+        let action = onPrimaryTrailingTapped
+        checkCircleButton.animateChecked {
+            action()
         }
     }
 }
@@ -423,6 +425,16 @@ private final class HitExpandedButton: UIButton {
 private final class CheckCircleButton: UIControl {
     private let circleView = UIView()
     private let checkImageView = UIImageView()
+    private var animationTask: Task<Void, Never>?
+    private var isCommitted = false
+
+    var isPendingCompletion: Bool {
+        isCommitted || animationTask != nil
+    }
+
+    deinit {
+        animationTask?.cancel()
+    }
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: 44, height: 44)
@@ -476,6 +488,9 @@ private final class CheckCircleButton: UIControl {
     }
 
     func resetAppearance() {
+        animationTask?.cancel()
+        animationTask = nil
+        isCommitted = false
         circleView.backgroundColor = .clear
         circleView.layer.borderWidth = 1.5
         checkImageView.isHidden = true
@@ -483,6 +498,8 @@ private final class CheckCircleButton: UIControl {
     }
 
     func animateChecked(completion: @escaping () -> Void) {
+        guard !isCommitted, animationTask == nil else { return }
+        isCommitted = true
         circleView.backgroundColor = TotePalette.primaryFill
         circleView.layer.borderWidth = 0
         checkImageView.isHidden = false
@@ -492,8 +509,10 @@ private final class CheckCircleButton: UIControl {
             return
         }
 
-        Task { @MainActor in
+        animationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(140))
+            guard let self, !Task.isCancelled else { return }
+            animationTask = nil
             completion()
         }
     }

@@ -483,4 +483,66 @@ struct DashboardViewControllerTests {
         #expect(persistedNew.isPending)
         #expect(persistedNew.stationLabel == "Sample Locker A1")
     }
+
+    @Test
+    func checkCirclePreventsDoubleTapAndCancelsDeferredActionOnReuse() async throws {
+        let now = Date()
+        let parcelA = Parcel(pickupCode: "1-1-1111", channel: .station, stationLabel: "Station A")
+        let parcelB = Parcel(pickupCode: "2-2-2222", channel: .station, stationLabel: "Station B")
+
+        // 1. Rapid double tap fires at most once.
+        let doubleTapCell = ParcelListCell(frame: CGRect(x: 0, y: 0, width: 390, height: 70))
+        var doubleTapFired: [String] = []
+        doubleTapCell.configure(
+            with: .init(parcel: parcelA, isNamedStationSection: true, isYixiaojiSmartLocker: false, isLastInSection: false, now: now),
+            onUnlock: {},
+            onPrimaryTrailingAction: { doubleTapFired.append("A") },
+            customActions: []
+        )
+        let doubleTapControl = try #require(findCheckCircleControl(in: doubleTapCell.contentView))
+        doubleTapControl.sendActions(for: .touchUpInside)
+        try await Task.sleep(for: .milliseconds(20))
+        doubleTapControl.sendActions(for: .touchUpInside)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(doubleTapFired == ["A"])
+
+        // 2. Cell reuse within 140ms cancels the deferred completion so parcel B is never falsely triggered.
+        let reuseCell = ParcelListCell(frame: CGRect(x: 0, y: 0, width: 390, height: 70))
+        var reuseFired: [String] = []
+        reuseCell.configure(
+            with: .init(parcel: parcelA, isNamedStationSection: true, isYixiaojiSmartLocker: false, isLastInSection: false, now: now),
+            onUnlock: {},
+            onPrimaryTrailingAction: { reuseFired.append("A") },
+            customActions: []
+        )
+        let reuseControl = try #require(findCheckCircleControl(in: reuseCell.contentView))
+        reuseControl.sendActions(for: .touchUpInside)
+        try await Task.sleep(for: .milliseconds(20))
+        reuseCell.prepareForReuse()
+        reuseCell.configure(
+            with: .init(parcel: parcelB, isNamedStationSection: true, isYixiaojiSmartLocker: false, isLastInSection: false, now: now),
+            onUnlock: {},
+            onPrimaryTrailingAction: { reuseFired.append("B") },
+            customActions: []
+        )
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!reuseFired.contains("B"))
+        if !UIAccessibility.isReduceMotionEnabled {
+            #expect(reuseFired.isEmpty)
+        }
+    }
+
+    private func findCheckCircleControl(in root: UIView) -> UIControl? {
+        if let control = root as? UIControl,
+           String(describing: type(of: control)).contains("CheckCircleButton")
+        {
+            return control
+        }
+        for subview in root.subviews {
+            if let found = findCheckCircleControl(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
 }

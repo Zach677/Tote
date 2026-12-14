@@ -35,6 +35,10 @@ final class QuickAddInputCell: UICollectionViewListCell {
     private var isSyncingPasteControlLayout = false
     private var pasteSyncTask: Task<Void, Never>?
     private var hasAnyContent = false
+    private var horizontalTopBarConstraints: [NSLayoutConstraint] = []
+    private var stackedTopBarConstraints: [NSLayoutConstraint] = []
+    private var placeholderBottomConstraint: NSLayoutConstraint?
+    private var isUsingStackedTopBarLayout = false
 
     override init(frame: CGRect) {
         let pasteConfig = UIPasteControl.Configuration()
@@ -121,6 +125,60 @@ final class QuickAddInputCell: UICollectionViewListCell {
         }
     }
 
+    func updateOCRState(
+        isRecognizing: Bool,
+        imageCount: Int,
+        thumbnails: [UIImage],
+        notice: String?
+    ) {
+        if isRecognizing {
+            ocrStatusStack.isHidden = false
+            ocrSpinner.startAnimating()
+            ocrStatusLabel.text = imageCount <= 1
+                ? String(localized: "Reading photo…")
+                : String(localized: "Reading \(imageCount) photos…")
+        } else {
+            ocrSpinner.stopAnimating()
+            if let notice, !notice.isEmpty {
+                ocrStatusStack.isHidden = false
+                ocrStatusLabel.text = notice
+            } else {
+                ocrStatusStack.isHidden = true
+                ocrStatusLabel.text = nil
+            }
+        }
+
+        for view in thumbnailRowStack.arrangedSubviews {
+            thumbnailRowStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        if thumbnails.isEmpty {
+            thumbnailStripContainer.isHidden = true
+            thumbnailCaptionLabel.text = nil
+        } else {
+            thumbnailStripContainer.isHidden = false
+            let borderColor = TotePalette.hairlineStrong.resolvedColor(with: traitCollection).cgColor
+            for image in thumbnails.prefix(5) {
+                let imageView = UIImageView(image: image)
+                imageView.translatesAutoresizingMaskIntoConstraints = false
+                imageView.contentMode = .scaleAspectFill
+                imageView.clipsToBounds = true
+                imageView.backgroundColor = TotePalette.surfaceSubtle
+                imageView.layer.cornerRadius = 8
+                imageView.layer.cornerCurve = .continuous
+                imageView.layer.borderWidth = 0.5
+                imageView.layer.borderColor = borderColor
+                NSLayoutConstraint.activate([
+                    imageView.widthAnchor.constraint(equalToConstant: 44),
+                    imageView.heightAnchor.constraint(equalToConstant: 52),
+                ])
+                thumbnailRowStack.addArrangedSubview(imageView)
+            }
+            thumbnailCaptionLabel.text = String(localized: "Processed on this iPhone. Photos are never saved.")
+        }
+    }
+
     func ensurePasteControlLayout() {
         guard window != nil else { return }
         if syncPasteControlLayoutIfNeeded() {
@@ -162,45 +220,28 @@ private extension QuickAddInputCell {
             self?.handlePasteControlIntrinsicSizeInvalidated()
         }
 
-        var photoConfig = UIButton.Configuration.plain()
-        photoConfig.baseForegroundColor = TotePalette.inkPrimary
-        photoConfig.image = UIImage(
-            systemName: "photo",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
-        )
-        photoConfig.imagePadding = 6
-        var photoTitle = AttributedString(String(localized: "Pick Photo"))
-        photoTitle.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .systemFont(ofSize: 13, weight: .medium),
-            maximumPointSize: 18
-        )
-        photoConfig.attributedTitle = photoTitle
-        photoConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-        pickPhotoButton.configuration = photoConfig
         pickPhotoButton.translatesAutoresizingMaskIntoConstraints = false
-        pickPhotoButton.backgroundColor = .clear
-        pickPhotoButton.layer.cornerRadius = 17
-        pickPhotoButton.layer.cornerCurve = .continuous
-        pickPhotoButton.layer.borderWidth = 0.5
-        pickPhotoButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        pickPhotoButton.setContentCompressionResistancePriority(UILayoutPriority(920), for: .horizontal)
+        pickPhotoButton.setContentHuggingPriority(.required, for: .horizontal)
+        pickPhotoButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         pickPhotoButton.addAction(
             UIAction { [weak self] _ in
                 self?.onPickPhoto()
             },
             for: .touchUpInside
         )
+        updatePickPhotoAppearance()
 
         var clearConfig = UIButton.Configuration.plain()
         clearConfig.baseForegroundColor = TotePalette.inkMuted
         var clearTitle = AttributedString(String(localized: "Clear"))
         clearTitle.font = ParcelTypography.rowMetaFont
         clearConfig.attributedTitle = clearTitle
+        clearConfig.titleLineBreakMode = .byClipping
         clearConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 2)
         clearButton.configuration = clearConfig
         clearButton.translatesAutoresizingMaskIntoConstraints = false
         clearButton.setContentHuggingPriority(.required, for: .horizontal)
-        clearButton.setContentCompressionResistancePriority(UILayoutPriority(940), for: .horizontal)
+        clearButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearButton.isHidden = true
         clearButton.addAction(
             UIAction { [weak self] _ in
@@ -274,6 +315,7 @@ private extension QuickAddInputCell {
         placeholderLabel.textColor = TotePalette.inkMuted
         placeholderLabel.numberOfLines = 0
         placeholderLabel.isUserInteractionEnabled = false
+        placeholderLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         let bodyStack = UIStackView(arrangedSubviews: [ocrStatusStack, thumbnailStripContainer, textView])
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
@@ -304,8 +346,52 @@ private extension QuickAddInputCell {
         )
         photoToClearSpacing.priority = UILayoutPriority(999)
 
+        let pasteToClearSpacing = pasteControl.trailingAnchor.constraint(
+            lessThanOrEqualTo: clearButton.leadingAnchor,
+            constant: -8
+        )
+        pasteToClearSpacing.priority = UILayoutPriority(999)
+
+        let photoTrailingStacked = pickPhotoButton.trailingAnchor.constraint(
+            lessThanOrEqualTo: topBar.trailingAnchor
+        )
+        photoTrailingStacked.priority = UILayoutPriority(999)
+
+        horizontalTopBarConstraints = [
+            pasteControl.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            pasteControl.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
+
+            pickPhotoButton.leadingAnchor.constraint(equalTo: pasteControl.trailingAnchor, constant: 8),
+            pickPhotoButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            pickPhotoButton.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor),
+            pickPhotoButton.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
+            photoToClearSpacing,
+
+            clearButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            clearButton.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
+        ]
+
+        stackedTopBarConstraints = [
+            pasteControl.topAnchor.constraint(equalTo: topBar.topAnchor),
+            pasteToClearSpacing,
+
+            clearButton.centerYAnchor.constraint(equalTo: pasteControl.centerYAnchor),
+
+            pickPhotoButton.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            pickPhotoButton.topAnchor.constraint(equalTo: pasteControl.bottomAnchor, constant: 8),
+            photoTrailingStacked,
+            pickPhotoButton.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+        ]
+
         let minTextHeight = textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 88)
         minTextHeight.priority = .defaultHigh
+
+        let placeholderBottom = placeholderLabel.bottomAnchor.constraint(
+            lessThanOrEqualTo: textView.bottomAnchor,
+            constant: -10
+        )
+        placeholderBottom.priority = UILayoutPriority(999)
+        placeholderBottomConstraint = placeholderBottom
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
@@ -314,23 +400,13 @@ private extension QuickAddInputCell {
             minTopBarHeight,
 
             pasteControl.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            pasteControl.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             pasteControl.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor),
-            pasteControl.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
             minPasteWidth,
             minPasteHeight,
-
-            pickPhotoButton.leadingAnchor.constraint(equalTo: pasteControl.trailingAnchor, constant: 8),
-            pickPhotoButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            pickPhotoButton.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor),
-            pickPhotoButton.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
             minPhotoHeight,
-            photoToClearSpacing,
 
             clearButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-            clearButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             clearButton.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor),
-            clearButton.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor),
 
             topHairline.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10),
             topHairline.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
@@ -345,6 +421,7 @@ private extension QuickAddInputCell {
             placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor, constant: 10),
             placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
             placeholderLabel.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
+            placeholderBottom,
 
             bottomHairline.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             bottomHairline.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
@@ -356,74 +433,72 @@ private extension QuickAddInputCell {
             UITraitUserInterfaceStyle.self,
             UITraitAccessibilityContrast.self,
         ]) { (cell: Self, _) in
+            cell.updatePickPhotoAppearance()
+            cell.clearButton.invalidateIntrinsicContentSize()
+            cell.updateTopBarAdaptiveLayout(notifyLayoutChange: true)
             cell.updateBorderColors()
             cell.ensurePasteControlLayout()
+            cell.onPasteLayoutChange()
         }
+        updateTopBarAdaptiveLayout(notifyLayoutChange: false)
         updateBorderColors()
     }
 
+    func updatePickPhotoAppearance() {
+        let scaledFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+            for: .systemFont(ofSize: 13.5, weight: .medium),
+            maximumPointSize: 24,
+            compatibleWith: traitCollection
+        )
+        var photoConfig = UIButton.Configuration.filled()
+        photoConfig.cornerStyle = .capsule
+        photoConfig.baseBackgroundColor = TotePalette.surfaceSubtle
+        photoConfig.baseForegroundColor = TotePalette.inkPrimary
+        photoConfig.image = UIImage(
+            systemName: "photo",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: scaledFont.pointSize, weight: .medium)
+        )
+        photoConfig.imagePadding = 6
+        var photoTitle = AttributedString(String(localized: "Pick Photo"))
+        photoTitle.font = scaledFont
+        photoConfig.attributedTitle = photoTitle
+        photoConfig.titleLineBreakMode = .byTruncatingTail
+        photoConfig.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 13, bottom: 7, trailing: 13)
+        pickPhotoButton.configuration = photoConfig
+        pickPhotoButton.invalidateIntrinsicContentSize()
+    }
+
+    func updateTopBarAdaptiveLayout(notifyLayoutChange: Bool) {
+        let shouldStack = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let neitherActive = horizontalTopBarConstraints.first?.isActive != true
+            && stackedTopBarConstraints.first?.isActive != true
+        let didChange = shouldStack != isUsingStackedTopBarLayout || neitherActive
+        guard didChange else { return }
+
+        isUsingStackedTopBarLayout = shouldStack
+        if shouldStack {
+            NSLayoutConstraint.deactivate(horizontalTopBarConstraints)
+            NSLayoutConstraint.activate(stackedTopBarConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(stackedTopBarConstraints)
+            NSLayoutConstraint.activate(horizontalTopBarConstraints)
+        }
+        topBar.setNeedsLayout()
+        setNeedsLayout()
+        if notifyLayoutChange {
+            onPasteLayoutChange()
+        }
+    }
+
     func updateBorderColors() {
-        pickPhotoButton.layer.borderColor = TotePalette.hairlineStrong.resolvedColor(with: traitCollection).cgColor
         for view in thumbnailRowStack.arrangedSubviews {
             view.layer.borderColor = TotePalette.hairlineStrong.resolvedColor(with: traitCollection).cgColor
         }
     }
 
-    func updateOCRState(
-        isRecognizing: Bool,
-        imageCount: Int,
-        thumbnails: [UIImage],
-        notice: String?
-    ) {
-        if isRecognizing {
-            ocrStatusStack.isHidden = false
-            ocrSpinner.startAnimating()
-            ocrStatusLabel.text = imageCount <= 1
-                ? String(localized: "Reading photo…")
-                : String(localized: "Reading \(imageCount) photos…")
-        } else {
-            ocrSpinner.stopAnimating()
-            if let notice, !notice.isEmpty {
-                ocrStatusStack.isHidden = false
-                ocrStatusLabel.text = notice
-            } else {
-                ocrStatusStack.isHidden = true
-                ocrStatusLabel.text = nil
-            }
-        }
-
-        for view in thumbnailRowStack.arrangedSubviews {
-            thumbnailRowStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-
-        if thumbnails.isEmpty {
-            thumbnailStripContainer.isHidden = true
-        } else {
-            thumbnailStripContainer.isHidden = false
-            let borderColor = TotePalette.hairlineStrong.resolvedColor(with: traitCollection).cgColor
-            for image in thumbnails.prefix(5) {
-                let imageView = UIImageView(image: image)
-                imageView.translatesAutoresizingMaskIntoConstraints = false
-                imageView.contentMode = .scaleAspectFill
-                imageView.clipsToBounds = true
-                imageView.backgroundColor = TotePalette.surfaceSubtle
-                imageView.layer.cornerRadius = 8
-                imageView.layer.cornerCurve = .continuous
-                imageView.layer.borderWidth = 0.5
-                imageView.layer.borderColor = borderColor
-                NSLayoutConstraint.activate([
-                    imageView.widthAnchor.constraint(equalToConstant: 44),
-                    imageView.heightAnchor.constraint(equalToConstant: 52),
-                ])
-                thumbnailRowStack.addArrangedSubview(imageView)
-            }
-            thumbnailCaptionLabel.text = String(localized: "Processed on this iPhone. Photos are never saved.")
-        }
-    }
-
     func updateContentState(isEmptyText: Bool, hasContent: Bool, animated: Bool) {
         placeholderLabel.isHidden = !isEmptyText
+        placeholderBottomConstraint?.isActive = isEmptyText
         clearButton.isHidden = !hasContent
         hasAnyContent = hasContent
 
@@ -487,8 +562,12 @@ private extension QuickAddInputCell {
 extension QuickAddInputCell: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         let updatedText = textView.text ?? ""
-        updateContentState(isEmptyText: updatedText.isEmpty, hasContent: !updatedText.isEmpty, animated: true)
         onTextChange(updatedText)
+        updateContentState(
+            isEmptyText: updatedText.isEmpty,
+            hasContent: !updatedText.isEmpty || !thumbnailRowStack.arrangedSubviews.isEmpty,
+            animated: true
+        )
     }
 }
 

@@ -6,7 +6,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ · Picked up %2$@"
+            "value": "%@ · Picked up %@"
           }
         },
         "zh-Hans": {
@@ -22,7 +22,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ · Sent %2$@"
+            "value": "%@ · Sent %@"
           }
         },
         "zh-Hans": {
@@ -1938,7 +1938,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Matched · %1$@ · %2$@"
+            "value": "Matched · %@ · %@"
           }
         },
         "zh-Hans": {
@@ -3072,7 +3072,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "提交反馈"
+            "value": "反馈问题"
           }
         }
       }
@@ -3764,7 +3764,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "宜小集快递柜"
+            "value": "宜小集智能柜"
           }
         }
       }

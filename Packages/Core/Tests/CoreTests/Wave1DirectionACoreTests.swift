@@ -174,6 +174,37 @@ struct Wave1DirectionACoreTests {
         #expect(outboundEdit.updated.source == .manual)
         #expect(outboundEdit.updated.lockerMAC.isEmpty)
         #expect(outboundEdit.updated.lockerSiteID.isEmpty)
+
+        // An .outbound or non-.locker record carrying stale lockerMAC/siteID must NOT preserve it
+        // when switched back to .pickup + .locker with the same pickupCode.
+        let staleOutbound = try #require(
+            try store.add(
+                [
+                    ParsedParcelDraft(
+                        direction: .outbound,
+                        pickupCode: "778899",
+                        channel: .locker,
+                        stationLabel: "旧退货柜",
+                        lockerMAC: "STALE-MAC",
+                        lockerSiteID: "99"
+                    ),
+                ],
+                source: .pasted
+            ).added.first
+        )
+        let switchedToPickup = try editStore.updateEditableFields(
+            id: staleOutbound.id,
+            direction: .pickup,
+            channel: .locker,
+            pickupCode: "778899",
+            trackingNumber: "",
+            stationLabel: "旧退货柜",
+            note: ""
+        ).updated
+        #expect(switchedToPickup.direction == .pickup)
+        #expect(switchedToPickup.channel == .locker)
+        #expect(switchedToPickup.lockerMAC.isEmpty)
+        #expect(switchedToPickup.lockerSiteID.isEmpty)
     }
 
     // MARK: - B2: Outbound direction persistence, sync isolation, and deduplication

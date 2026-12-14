@@ -643,4 +643,95 @@ struct LockerUnlockViewControllerTests {
         #expect(persisted.lockerMAC.isEmpty)
         #expect(persisted.lockerSiteID.isEmpty)
     }
+
+    @Test
+    func cancelingEditDuringInFlightLookupResumesLookupOnReturn() async throws {
+        let session = YixiaojiSession(uid: "1001", token: "demo-token", username: "demo")
+        let env = TestEnvironment(yixiaojiSession: session)
+        defer { env.cleanup() }
+
+        let parcel = try #require(
+            try env.store.add(
+                [ParsedParcelDraft(pickupCode: "05240088", channel: .locker)],
+                source: .pasted
+            ).added.first
+        )
+        env.yixiaoji.searchDelay = .milliseconds(80)
+        env.yixiaoji.cabinetsDelay = .milliseconds(40)
+        env.yixiaoji.searchResultsByKeyword["05240088"] = [
+            YixiaojiRemoteParcel(
+                pickupCode: "05240088",
+                cabinetName: "Sample Locker A1",
+                cabinetMAC: "MAC-A1",
+                siteID: "42"
+            ),
+        ]
+        env.yixiaoji.cabinetsResult = .success([
+            YixiaojiCabinet(id: "42", name: "Sample Locker A1", mac: "MAC-A1"),
+        ])
+
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = LockerUnlockViewController(parcel: parcel, dependencies: env.dependencies)
+        let nav = UINavigationController(rootViewController: controller)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        // Wait until initial lookup has entered loading state.
+        let loadStartDeadline = ContinuousClock.now + .seconds(1)
+        while !controller.isLoadingCabinets, ContinuousClock.now < loadStartDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isLoadingCabinets)
+
+        // Enter Edit while lookup is in flight, then pop back without saving.
+        controller.pushEditParcel()
+        #expect(!controller.isLoadingCabinets)
+        #expect(controller.availableCabinets.isEmpty)
+
+        nav.popViewController(animated: false)
+        controller.viewWillAppear(false)
+
+        let resumeDeadline = ContinuousClock.now + .seconds(2)
+        while controller.availableCabinets.isEmpty, ContinuousClock.now < resumeDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let finishDeadline = ContinuousClock.now + .seconds(1)
+        while controller.isLoadingCabinets, ContinuousClock.now < finishDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(controller.availableCabinets.count == 1)
+        #expect(!controller.cabinetPickerButton.isHidden)
+        #expect(controller.hasExplicitCabinetTarget)
+        #expect(controller.canUnlock)
+        #expect(controller.primaryButton.isEnabled)
+    }
+
+    @Test
+    func notSignedInLockerSheetDeduplicatesCabinetNameAndHint() {
+        let env = TestEnvironment(yixiaojiSession: nil)
+        defer { env.cleanup() }
+
+        let parcel = Parcel(
+            pickupCode: "84920317",
+            channel: .locker,
+            stationLabel: "云杉园 3号柜",
+            source: .synced
+        )
+        let controller = LockerUnlockViewController(parcel: parcel, dependencies: env.dependencies)
+        controller.loadViewIfNeeded()
+
+        #expect(controller.codeEyebrowLabel.isHidden)
+        #expect(!(controller.codeMetaLabel.attributedText?.string.contains("云杉园 3号柜") ?? false))
+        #expect(controller.cabinetValueLabel.text == "云杉园 3号柜")
+        #expect(controller.cabinetStatusLabel.text == String(localized: "Sign in to open lockers directly"))
+        #expect(!controller.stageView.isHidden)
+        #expect(controller.stageTitleLabel.text == String(localized: "Yixiaoji Not Signed In"))
+        #expect(controller.stageMessageLabel.isHidden)
+    }
 }

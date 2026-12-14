@@ -165,7 +165,7 @@ final class QuickAddViewController: UIViewController {
         recognizingImageCount = limitedProviders.count
         ocrThumbnails = []
         ocrNotice = nil
-        reconfigureInputRow()
+        syncInputCellOCRState()
 
         let recognizer = dependencies.imageRecognizer
         ocrTask = Task { [weak self] in
@@ -200,10 +200,17 @@ final class QuickAddViewController: UIViewController {
 
             if recognizedSegments.isEmpty {
                 ocrNotice = String(localized: "No text found in photo")
-                reconfigureInputRow()
+                syncInputCellOCRState()
+                inputCell?.setText(
+                    inputText,
+                    hasDrafts: !classifiedDrafts.isEmpty,
+                    hasThumbnails: !ocrThumbnails.isEmpty
+                )
                 applySnapshot(animatingDifferences: false)
+                refreshInputCellSizingIfNeeded()
             } else {
                 ocrNotice = nil
+                syncInputCellOCRState()
                 let combined = recognizedSegments.joined(separator: "\n\n")
                 applyParsedInputText(combined, syncInputCell: true)
             }
@@ -221,7 +228,7 @@ final class QuickAddViewController: UIViewController {
         recognizingImageCount = limited.count
         ocrThumbnails = []
         ocrNotice = nil
-        reconfigureInputRow()
+        syncInputCellOCRState()
 
         var thumbnails: [UIImage] = []
         var recognizedSegments: [String] = []
@@ -244,10 +251,17 @@ final class QuickAddViewController: UIViewController {
         ocrThumbnails = thumbnails
         if recognizedSegments.isEmpty {
             ocrNotice = String(localized: "No text found in photo")
-            reconfigureInputRow()
+            syncInputCellOCRState()
+            inputCell?.setText(
+                inputText,
+                hasDrafts: !classifiedDrafts.isEmpty,
+                hasThumbnails: !ocrThumbnails.isEmpty
+            )
             applySnapshot(animatingDifferences: false)
+            refreshInputCellSizingIfNeeded()
         } else {
             ocrNotice = nil
+            syncInputCellOCRState()
             applyParsedInputText(recognizedSegments.joined(separator: "\n\n"), syncInputCell: true)
         }
     }
@@ -255,6 +269,7 @@ final class QuickAddViewController: UIViewController {
     func updateInputText(_ text: String, syncInputCell: Bool = true) {
         cancelActiveOCR(clearThumbnails: text.isEmpty)
         ocrNotice = nil
+        syncInputCellOCRState()
         applyParsedInputText(text, syncInputCell: syncInputCell)
     }
 
@@ -369,6 +384,27 @@ private extension QuickAddViewController {
         recognizingImageCount = 0
         if clearThumbnails {
             ocrThumbnails = []
+            ocrNotice = nil
+        }
+        inputCell?.updateOCRState(
+            isRecognizing: false,
+            imageCount: 0,
+            thumbnails: ocrThumbnails,
+            notice: ocrNotice
+        )
+    }
+
+    func syncInputCellOCRState() {
+        if let inputCell {
+            inputCell.updateOCRState(
+                isRecognizing: isRecognizingImages,
+                imageCount: recognizingImageCount,
+                thumbnails: ocrThumbnails,
+                notice: ocrNotice
+            )
+            refreshInputCellSizingIfNeeded()
+        } else {
+            reconfigureInputRow()
         }
     }
 

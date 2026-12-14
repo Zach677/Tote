@@ -18,9 +18,8 @@ extension LockerUnlockViewController {
 
 private extension LockerUnlockViewController {
     func renderCodeSection() {
-        let eyebrow = selectedCabinetName.isEmpty ? parcel.stationLabel : selectedCabinetName
-        codeEyebrowLabel.text = eyebrow
-        codeEyebrowLabel.isHidden = eyebrow.isEmpty
+        codeEyebrowLabel.text = nil
+        codeEyebrowLabel.isHidden = true
 
         codeLabel.attributedText = ParcelTypography.attributedOpticalCode(
             parcel.pickupCode,
@@ -29,16 +28,54 @@ private extension LockerUnlockViewController {
         )
         codeLabel.accessibilityLabel = parcel.pickupCode
 
-        let metaModel = ParcelListCell.ViewModel(
-            parcel: parcel,
-            isNamedStationSection: true,
-            isYixiaojiSmartLocker: true,
-            isLastInSection: true,
-            now: dependencies.now()
-        )
-        let meta = ParcelListCell.buildMetaText(for: metaModel)
+        let meta = buildLockerCodeMeta()
         codeMetaLabel.attributedText = meta.attributed
         codeMetaLabel.isHidden = meta.plain.isEmpty
+    }
+
+    func buildLockerCodeMeta() -> (attributed: NSAttributedString, plain: String) {
+        let baseFont = ParcelTypography.rowMetaFont
+        let baseColor = TotePalette.inkSecondary
+        let now = dependencies.now()
+        let note = parcel.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let elapsed = now.timeIntervalSince(parcel.createdAt)
+
+        if elapsed > 24 * 3600 {
+            let hours = Int(floor(elapsed / 3600))
+            let overdueText = if hours >= 48 {
+                String(localized: "Stored \(hours / 24) days")
+            } else {
+                String(localized: "Stored \(hours) hr")
+            }
+            let result = NSMutableAttributedString()
+            if !note.isEmpty {
+                result.append(
+                    NSAttributedString(
+                        string: "\(note) · ",
+                        attributes: [.font: baseFont, .foregroundColor: baseColor]
+                    )
+                )
+            }
+            result.append(ParcelListCell.warningDotAttachment(font: baseFont))
+            result.append(
+                NSAttributedString(
+                    string: " \(overdueText)",
+                    attributes: [
+                        .font: ParcelTypography.rowMetaMediumFont,
+                        .foregroundColor: TotePalette.semanticWarning,
+                    ]
+                )
+            )
+            let plain = note.isEmpty ? overdueText : "\(note) · \(overdueText)"
+            return (result, plain)
+        }
+
+        let time = ParcelListCell.formattedArrivalTime(parcel.createdAt, relativeTo: now)
+        let text = [note, time].filter { !$0.isEmpty }.joined(separator: " · ")
+        return (
+            NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: baseColor]),
+            text
+        )
     }
 
     func renderCabinetBar() {
@@ -117,13 +154,17 @@ private extension LockerUnlockViewController {
         switch unlockState {
         case .ready:
             if !isSignedIn {
-                configureStage(
-                    dotColor: TotePalette.inkMuted,
-                    title: String(localized: "Yixiaoji Not Signed In"),
-                    titleColor: TotePalette.inkSecondary,
-                    hero: nil,
-                    message: String(localized: "Sign in to open lockers directly")
-                )
+                if selectedCabinetName.isEmpty {
+                    stageView.isHidden = true
+                } else {
+                    configureStage(
+                        dotColor: TotePalette.inkMuted,
+                        title: String(localized: "Yixiaoji Not Signed In"),
+                        titleColor: TotePalette.inkSecondary,
+                        hero: nil,
+                        message: nil
+                    )
+                }
                 applyPrimaryButton(
                     title: String(localized: "Sign In to Yixiaoji"),
                     isLoading: false,

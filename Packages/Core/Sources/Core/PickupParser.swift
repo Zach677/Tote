@@ -535,8 +535,10 @@ private extension PickupParser {
 
     func isValidTrackingCandidate(_ candidate: String) -> Bool {
         let stripped = candidate.replacingOccurrences(of: "-", with: "")
-        guard stripped.count >= 10, stripped.count <= 18 else { return false }
-        guard !isMobilePhoneNumber(stripped) else { return false }
+        guard stripped.count >= 10,
+              stripped.count <= 18,
+              !isMobilePhoneNumber(stripped)
+        else { return false }
         let digitCount = stripped.unicodeScalars.filter { ("0" ... "9").contains(Character($0)) }.count
         return digitCount >= 6
     }
@@ -621,30 +623,37 @@ private extension PickupParser {
         }
 
         // 3. Standalone bare code (or channel keyword + bare code) when nothing else matched
-        if tokens.isEmpty, allowStandalone {
-            if let standalone = extractStandaloneCode(in: normalized, maskedRanges: maskedRanges) {
-                tokens.append(standalone)
-            }
+        if tokens.isEmpty,
+           allowStandalone,
+           let standalone = extractStandaloneCode(in: normalized, maskedRanges: maskedRanges)
+        {
+            tokens.append(standalone)
         }
 
         return tokens.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     func isValidLabeledCode(_ candidate: String) -> Bool {
-        guard candidate.count >= 4, candidate.count <= 16 else { return false }
-        guard !isMobilePhoneNumber(candidate.replacingOccurrences(of: "-", with: "")) else { return false }
-        guard !looksLikeCalendarDate(candidate) else { return false }
+        guard candidate.count >= 4,
+              candidate.count <= 16,
+              !isMobilePhoneNumber(candidate.replacingOccurrences(of: "-", with: "")),
+              !looksLikeCalendarDate(candidate)
+        else { return false }
         return candidate.unicodeScalars.contains { ("0" ... "9").contains(Character($0)) }
     }
 
     func isValidUnlabeledHyphenatedCode(_ candidate: String) -> Bool {
-        guard candidate.count >= 4, candidate.count <= 16 else { return false }
-        guard !isMobilePhoneNumber(candidate.replacingOccurrences(of: "-", with: "")) else { return false }
-        guard !looksLikeCalendarDate(candidate) else { return false }
+        guard candidate.count >= 4,
+              candidate.count <= 16,
+              !isMobilePhoneNumber(candidate.replacingOccurrences(of: "-", with: "")),
+              !looksLikeCalendarDate(candidate)
+        else { return false }
 
         let parts = candidate.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, parts.count <= 4 else { return false }
-        guard parts.allSatisfy({ !$0.isEmpty }) else { return false }
+        guard parts.count >= 2,
+              parts.count <= 4,
+              parts.allSatisfy({ !$0.isEmpty })
+        else { return false }
 
         let digitCount = candidate.unicodeScalars.filter { ("0" ... "9").contains(Character($0)) }.count
         guard digitCount >= 3 else { return false }
@@ -862,38 +871,38 @@ private extension PickupParser {
     }
 
     func matchingDraftIndex(for draft: ParsedParcelDraft, in existing: [ParsedParcelDraft]) -> Int? {
-        if draft.hasPickupCode {
-            if let index = existing.firstIndex(where: { candidate in
-                guard candidate.hasPickupCode,
-                      candidate.direction == draft.direction,
-                      candidate.channel == draft.channel,
-                      candidate.normalizedPickupCode == draft.normalizedPickupCode
-                else { return false }
+        if draft.hasPickupCode,
+           let index = existing.firstIndex(where: { candidate in
+               guard candidate.hasPickupCode,
+                     candidate.direction == draft.direction,
+                     candidate.channel == draft.channel,
+                     candidate.normalizedPickupCode == draft.normalizedPickupCode
+               else { return false }
 
-                // Never merge two parcels that carry distinct non-empty tracking numbers.
-                if draft.hasTrackingNumber,
-                   candidate.hasTrackingNumber,
-                   draft.normalizedTrackingNumber != candidate.normalizedTrackingNumber
-                {
-                    return false
-                }
-                return true
-            }) {
-                return index
-            }
+               // Never merge two parcels that carry distinct non-empty tracking numbers.
+               if draft.hasTrackingNumber,
+                  candidate.hasTrackingNumber,
+                  draft.normalizedTrackingNumber != candidate.normalizedTrackingNumber
+               {
+                   return false
+               }
+               return true
+           })
+        {
+            return index
         }
 
-        if draft.hasTrackingNumber {
-            if let index = existing.firstIndex(where: { candidate in
-                guard candidate.hasTrackingNumber,
-                      candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
-                else { return false }
+        if draft.hasTrackingNumber,
+           let index = existing.firstIndex(where: { candidate in
+               guard candidate.hasTrackingNumber,
+                     candidate.normalizedTrackingNumber == draft.normalizedTrackingNumber
+               else { return false }
 
-                return candidate.direction == draft.direction
-                    || Self.canUpgradeTrackingOnlyToOutbound(existing: candidate, incoming: draft)
-            }) {
-                return index
-            }
+               return candidate.direction == draft.direction
+                   || Self.canUpgradeTrackingOnlyToOutbound(existing: candidate, incoming: draft)
+           })
+        {
+            return index
         }
 
         return nil

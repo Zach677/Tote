@@ -94,6 +94,33 @@ final class EditParcelViewController: UIViewController {
         updateSaveButtonState()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        expandSheetToLargeIfNeeded()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        expandSheetToLargeIfNeeded()
+    }
+
+    private func expandSheetToLargeIfNeeded() {
+        guard let sheet = navigationController?.sheetPresentationController else { return }
+        if !sheet.detents.contains(where: { $0.identifier == .large }) {
+            sheet.detents.append(.large())
+        }
+        guard sheet.selectedDetentIdentifier != .large else { return }
+        if let coordinator = transitionCoordinator {
+            coordinator.animate(alongsideTransition: { _ in
+                sheet.selectedDetentIdentifier = .large
+            })
+        } else {
+            sheet.animateChanges {
+                sheet.selectedDetentIdentifier = .large
+            }
+        }
+    }
+
     func selectDirection(_ direction: ParcelDirection) {
         draft.direction = direction
         directionSegment.selectedSegmentIndex = direction == .pickup ? 0 : 1
